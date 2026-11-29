@@ -1,0 +1,91 @@
+# Le champ "version:" n'est plus nécessaire avec Docker Compose v2
+
+name: agent docker            # (optionnel) nom du projet
+
+services:                 # 1. Les conteneurs de l'application
+
+  web:
+    build:                  # Construire depuis un Dockerfile...
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_ENV: production
+    image: mon-app:1.0      # ...ou nommer l'image construite
+    container_name: web
+    ports:
+      - "8000:8000"         # "port_hôte:port_conteneur"
+    environment:
+      DATABASE_URL: postgres://user:secret@db:5432/appdb
+    env_file:
+      - .env
+    volumes:
+      - ./src:/app/src      # montage d'un dossier local (bind mount)
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: unless-stopped
+
+  db:
+    image: postgres:16      # Utiliser une image existante
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: appdb
+    volumes:
+      - db-data:/var/lib/postgresql/data   # volume nommé
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend
+
+volumes:                    # 2. Les volumes nommés (données persistantes)
+  db-data:
+# Sections optionnelles moins courantes : secrets:, configs:
+
+
+-----------------------------------------------------------------------------
+
+services:           # Conteneur de l'application (ollama,python)
+
+  ollama:
+    image: alpine/ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "8080:80"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama-pull:
+    image: alpine/ollama
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:8080
+    entrypoint: ["ollama","pull","llama3.2"]
+  
+  monitoring:
+    image: prom/prometheus:v3.16.0
+    deploy: 
+      mode: global
+
+  app:
+    build: .
+    depends_on:
+      ollama-pull:
+        consition: service_completed_successfully
+    environment:
+      - OLLAMA_HOST=http://ollama:8080
+
+# Donneées persistantes
+volumes:
+  ollama_data:
