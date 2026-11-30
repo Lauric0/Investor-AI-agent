@@ -1,4 +1,3 @@
-dotenv  
-torch
-ollama
-transformers
+crewai[litellm]
+python-dotenv
+pypdf

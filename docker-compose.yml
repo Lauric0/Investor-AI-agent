@@ -5,6 +5,8 @@ services:
       - ollama_data:/root/.ollama
     ports:
       - "11434:11434"
+    environment:
+      - OLLAMA_CONTEXT_LENGTH=16384   # contexte élargi pour les états financiers
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -18,10 +20,20 @@ services:
         condition: service_healthy
     environment:
       - OLLAMA_HOST=http://ollama:11434
-    entrypoint: ["ollama", "pull", "llama3.2"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for modele in qwen3.5:4b qwen3.5:9b phi4-mini gemma4:e4b; do
+          echo "Téléchargement de $$modele..."
+          ollama pull "$$modele"
+        done
+        echo "Tous les modèles sont prêts."
 
   monitoring:
     image: prom/prometheus:v3.16.0          # épinglez une version qui existe
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
     ports:
       - "9090:9090"                 # interface sur http://localhost:9090
 
@@ -32,6 +44,8 @@ services:
         condition: service_completed_successfully
     environment:
       - OLLAMA_HOST=http://ollama:11434
+    volumes:
+      - ./:/app
 
 volumes:
   ollama_data:
