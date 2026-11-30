@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
@@ -12,4 +12,4 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY . .
 
-CMD ["python", "main.py"]
+CMD ["python", "agent.py"]

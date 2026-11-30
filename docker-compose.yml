@@ -37,6 +37,23 @@ services:
     ports:
       - "9090:9090"                 # interface sur http://localhost:9090
 
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.61.1
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    command:
+      - --docker_only=true          # ne mesurer que les conteneurs Docker
+      - --housekeeping_interval=10s
+    ports:
+      - "8080:8080"                 # interface web sur http://localhost:8080
+
   app:
     build: .
     depends_on:

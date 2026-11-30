@@ -1,3 +1,4 @@
+uv
 crewai[litellm]
 python-dotenv
 pypdf
