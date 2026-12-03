@@ -1,4 +1,14 @@
-.env
-/.venv
+# Rapports annuels reçus et rapports générés
+*.pdf
+*.png
+ratios.xlsx
+resume_agent.json
+travaux/
 
-etats_financiers.pdf
+# Environnement et caches
+.env
+.venv/
+venv/
+__pycache__/
+Stark/node_modules/
+Stark/dist/

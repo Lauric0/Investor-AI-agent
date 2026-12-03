@@ -4,7 +4,7 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     environment:
       - OLLAMA_CONTEXT_LENGTH=16384   # contexte élargi pour les états financiers
     healthcheck:
@@ -12,6 +12,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   ollama-pull:
     image: ollama/ollama
@@ -29,13 +30,27 @@ services:
           ollama pull "$$modele"
         done
         echo "Tous les modèles sont prêts."
+    restart: "no"
 
   monitoring:
     image: prom/prometheus:v3.16.0          # épinglez une version qui existe
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
     ports:
-      - "9090:9090"                 # interface sur http://localhost:9090
+      - "127.0.0.1:9090:9090"                # interface sur http://localhost:9090
+    restart: unless-stopped
+
+  grafana: ## Graphique observable
+    image: grafana/grafana
+    depends_on:
+      - monitoring
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "127.0.0.1:3000:3000"                # http://localhost:3000 (admin / admin au premier accès)
+    restart: unless-stopped
 
   cadvisor:
     image: ghcr.io/google/cadvisor:0.61.1
@@ -52,17 +67,28 @@ services:
       - --docker_only=true          # ne mesurer que les conteneurs Docker
       - --housekeeping_interval=10s
     ports:
-      - "8080:8080"                 # interface web sur http://localhost:8080
+      - "127.0.0.1:8080:8080"       # interface web sur http://localhost:8080
+    restart: unless-stopped
 
   app:
-    build: .
+    build:
+      context: .
+      args:
+        UTILISATEUR_UID: ${UID_HOTE:-1000}
     depends_on:
       ollama-pull:
         condition: service_completed_successfully
     environment:
       - OLLAMA_HOST=http://ollama:11434
+      - MODELE=${MODELE:-qwen3.5:4b}   # doit faire partie de la liste de ollama-pull
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "127.0.0.1:8000:8000"          # interface Pilou sur http://localhost:8000
     volumes:
-      - ./:/app
+      - ./:/app                        # code modifiable sans reconstruire ; rapports dans ./travaux
+    restart: unless-stopped
 
 volumes:
   ollama_data:
+  grafana-data:
+  prometheus-data:

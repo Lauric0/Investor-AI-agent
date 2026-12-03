@@ -1,4 +1,15 @@
-uv
-crewai[litellm]
-python-dotenv
-pypdf
+# Agent d'analyse financière (agent.py)
+pandas==2.2.3
+numpy==2.1.3
+pdfplumber==0.11.4
+pypdf==5.1.0
+requests==2.32.3
+openpyxl==3.1.5
+
+# Modèles graphiques (R_model.py)
+matplotlib==3.9.2
+
+# Serveur web pour l'interface Stark (server.py)
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+python-multipart==0.0.17

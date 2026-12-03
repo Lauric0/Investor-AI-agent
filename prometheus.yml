@@ -2,11 +2,10 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: "prometheus"
+  - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
-  
-  - job_name: "cadvisor"
-    scrape_interval: 5s
+
+  - job_name: cadvisor            # CPU, mémoire et réseau de chaque conteneur (dont stark et ollama)
     static_configs:
-      - targets: ["cadvisor:8080"]   # nom du service Docker + port
+      - targets: ["cadvisor:8080"]
