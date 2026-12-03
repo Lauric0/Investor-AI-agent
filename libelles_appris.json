@@ -1,0 +1,38 @@
+{
+  "ca": [
+    "net operating revenues"
+  ],
+  "resultat_net": [
+    "consolidated net income"
+  ],
+  "nb_actions": [
+    "average shares outstanding assuming dilution"
+  ],
+  "creances_clients": [
+    "trade accounts receivable, less allowances of $514 and $495, respectively",
+    "prets et creances sur la clientele"
+  ],
+  "dettes_fournisseurs": [
+    "accounts payable and accrued expenses",
+    "depots et operations de pensions"
+  ],
+  "dette_ct": [
+    "current maturities of long-term debt",
+    "instruments financiers derives"
+  ],
+  "dividendes": [
+    "dividends"
+  ],
+  "tresorerie": [
+    "caisse, banques centrales"
+  ],
+  "stocks": [
+    "titres de dette"
+  ],
+  "actif_courant": [
+    "total actif"
+  ],
+  "dette_lt": [
+    "dettes envers les etablissements de credit"
+  ]
+}
