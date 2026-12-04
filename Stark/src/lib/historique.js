@@ -51,3 +51,12 @@ export function dateConversation(ts) {
     year: d.getFullYear() === maintenant.getFullYear() ? undefined : "numeric",
   });
 }
+
+// Logo de la société analysée dans une discussion (dernière analyse qui en a trouvé un)
+export function logoDe(c) {
+  for (let i = c.messages.length - 1; i >= 0; i--) {
+    const logo = c.messages[i].meta?.couleurs_marque?.logo;
+    if (logo) return logo;
+  }
+  return "";
+}

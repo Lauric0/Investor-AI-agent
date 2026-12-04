@@ -46,7 +46,7 @@ export default function ProgressCard({ startedAt, modeleIa, session, fichier = f
       <div className="flex animate-fade-in gap-3">
         <Logo size="sm" />
         <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm">
-          <IconLoader2 size={16} className="shrink-0 animate-spin text-indigo-600" />
+          <IconLoader2 size={16} className="shrink-0 animate-spin text-[var(--marque,#4f46e5)]" />
           <span className="font-medium text-slate-900">
             {prog?.etape || "Pilou réfléchit à votre demande"}
           </span>
@@ -77,7 +77,7 @@ export default function ProgressCard({ startedAt, modeleIa, session, fichier = f
       <Logo size="sm" />
       <div className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-4 py-3.5 shadow-sm">
         <div className="flex items-center gap-2 text-sm">
-          <IconLoader2 size={16} className="shrink-0 animate-spin text-indigo-600" />
+          <IconLoader2 size={16} className="shrink-0 animate-spin text-[var(--marque,#4f46e5)]" />
           <span className="min-w-0 flex-1 truncate font-medium text-slate-900">{etape}</span>
           <span className="shrink-0 tabular-nums text-slate-500">
             {affiche} % · {formatDuree(total)}
@@ -92,7 +92,7 @@ export default function ProgressCard({ startedAt, modeleIa, session, fichier = f
           aria-valuenow={affiche}
         >
           <div
-            className="h-full rounded-full bg-indigo-600 transition-[width] duration-700 ease-out"
+            className="h-full rounded-full bg-[var(--marque,#4f46e5)] transition-[width] duration-700 ease-out"
             style={{ width: `${Math.max(2, pourcent)}%` }}
           />
         </div>

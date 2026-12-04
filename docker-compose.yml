@@ -16,23 +16,23 @@ services:
       retries: 10
     restart: unless-stopped
 
-  ollama-pull:
-    image: ollama/ollama
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      - OLLAMA_HOST=http://ollama:11434
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -e
-        for modele in qwen3.5:4b qwen3.5:9b phi4-mini gemma4:e4b; do
-          echo "Téléchargement de $$modele..."
-          ollama pull "$$modele"
-        done
-        echo "Tous les modèles sont prêts."
-    restart: "no"
+  # ollama-pull:
+  #   image: ollama/ollama
+  #   depends_on:
+  #     ollama:
+  #       condition: service_healthy
+  #   environment:
+  #     - OLLAMA_HOST=http://ollama:11434
+  #   entrypoint: ["/bin/sh", "-c"]
+  #   command:
+  #     - |
+  #       set -e
+  #       for modele in qwen3.5:4b qwen3.5:9b phi4-mini gemma4:e4b; do
+  #         echo "Téléchargement de $$modele..."
+  #         ollama pull "$$modele"
+  #       done
+  #       echo "Tous les modèles sont prêts."
+  #   restart: "no"
 
   monitoring:
     image: prom/prometheus:v3.16.0          # épinglez une version qui existe
@@ -78,8 +78,10 @@ services:
       args:
         UTILISATEUR_UID: ${UID_HOTE:-1000}
     depends_on:
-      ollama-pull:
-        condition: service_completed_successfully
+      ollama:
+        condition: service_started
+      # ollama-pull:
+      #   condition: service_completed_successfully
     environment:
       - OLLAMA_HOST=http://ollama:11434
       - MODELE=${MODELE:-qwen3.5:4b}   # doit faire partie de la liste de ollama-pull

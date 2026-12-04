@@ -1,58 +1,102 @@
-import { IconCheck, IconMessage, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
+import { useState } from "react";
+import {
+  IconAdjustmentsHorizontal,
+  IconChevronDown,
+  IconMessage,
+  IconPlus,
+  IconTrash,
+  IconX,
+} from "@tabler/icons-react";
 import Logo from "./Logo.jsx";
 import { formatSize, libelleStyle } from "../lib/api.js";
-import { dateConversation, titreConversation } from "../lib/historique.js";
+import { dateConversation, logoDe, titreConversation } from "../lib/historique.js";
 
-function Section({ titre, aide, children }) {
+const CHAMP =
+  "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-800 outline-none transition " +
+  "focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:text-slate-400";
+
+const ORIGINES = {
+  logo: "Logo officiel (Wikidata)",
+  pdf: "Couleurs lues dans le PDF",
+  imposees: "Couleurs choisies",
+  defaut: "Aucune couleur trouvée : couleurs par défaut",
+};
+
+function Reglage({ libelle, aide, children }) {
   return (
-    <section>
-      <h2 className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{titre}</h2>
-      {aide && <p className="mt-1 px-2.5 text-xs leading-snug text-slate-500">{aide}</p>}
-      <div className="mt-2 space-y-1">{children}</div>
-    </section>
+    <label className="block">
+      <span className="mb-1 block text-[11px] font-medium text-slate-500">{libelle}</span>
+      {children}
+      {aide && <span className="mt-1 block truncate text-[11px] text-slate-500">{aide}</span>}
+    </label>
+
   );
 }
 
-function Option({ selected, onClick, label, detail }) {
+function Pastilles({ couleurs = [] }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={selected}
-      className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
-        selected ? "bg-white shadow-sm ring-1 ring-slate-200" : "hover:bg-slate-100"
-      }`}
-    >
-      <span
-        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-          selected ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white"
-        }`}
-      >
-        {selected && <IconCheck size={11} stroke={3} />}
-
-      </span>
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium text-slate-900">{label}</span>
-        {detail && <span className="block truncate text-xs text-slate-500">{detail}</span>}
-      </span>
-    </button>
+    <span className="flex items-center gap-1">
+      {couleurs.map((c) => (
+        <span key={c} title={c} className="h-4 w-4 rounded-full ring-1 ring-slate-300" style={{ background: c }} />
+      ))}
+    </span>
   );
 }
 
-function CouleursEntreprise({ couleurs, onCouleurs }) {
+function CouleursEntreprise({ couleurs, onCouleurs, apercu }) {
   return (
-    <div className="mx-0.5 mt-2 space-y-2.5 rounded-lg border border-slate-200 bg-white p-3">
-      <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+    <div className="space-y-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
         <input
           type="checkbox"
           checked={couleurs.auto}
           onChange={(e) => onCouleurs({ auto: e.target.checked })}
           className="h-3.5 w-3.5 accent-indigo-600"
         />
-        Détecter les couleurs dans le PDF
+        Couleurs du logo (recherché en ligne)
       </label>
-      {!couleurs.auto && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+
+      {couleurs.auto ? (
+        apercu ? (
+          <div className="flex items-center gap-2.5">
+            {apercu.logo && (
+              <img
+                src={apercu.logo}
+
+                alt="Logo de l'entreprise"
+                title={apercu.fichier || ""}
+                className="h-8 max-w-[76px] shrink-0 rounded bg-white object-contain p-0.5 ring-1 ring-slate-200"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <Pastilles couleurs={apercu.couleurs} />
+              <p className="mt-0.5 truncate text-[11px] text-slate-500">{ORIGINES[apercu.source] || ""}</p>
+            </div>
+            {apercu.couleurs?.length > 0 && apercu.source !== "defaut" && (
+              <button
+                type="button"
+                onClick={() =>
+                  onCouleurs({
+                    auto: false,
+                    principale: apercu.couleurs[0],
+                    secondaire: apercu.couleurs[1] || apercu.couleurs[0],
+                  })
+                }
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-50"
+              >
+                Ajuster
+              </button>
+            )}
+          </div>
+        ) : (
+          <p className="text-[11px] leading-snug text-slate-500">Le logo sera recherché au lancement de l'analyse.</p>
+        )
+      ) : (
+
+        <div className="flex items-center gap-4">
           {[["principale", "Principale"], ["secondaire", "Secondaire"]].map(([cle, libelle]) => (
             <label key={cle} className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
               <input
@@ -60,24 +104,19 @@ function CouleursEntreprise({ couleurs, onCouleurs }) {
                 value={couleurs[cle]}
                 onChange={(e) => onCouleurs({ [cle]: e.target.value })}
                 aria-label={`Couleur ${libelle.toLowerCase()}`}
-                className="h-6 w-8 cursor-pointer rounded border border-slate-300 bg-white p-0"
+                className="h-5 w-7 cursor-pointer rounded border border-slate-300 bg-white p-0"
               />
-
               {libelle}
             </label>
           ))}
         </div>
       )}
-      <p className="text-[11px] leading-snug text-slate-500">
-        {couleurs.auto
-          ? "Couleurs du logo, des bandeaux et des titres du rapport annuel."
-          : "Couleurs appliquées aux rapports de cette discussion."}
-      </p>
     </div>
   );
 }
 
 function Discussion({ conversation, active, enCours, onOpen, onDelete }) {
+  const logo = logoDe(conversation);
   return (
     <div
       className={`group flex items-center gap-1 rounded-lg transition ${
@@ -89,15 +128,24 @@ function Discussion({ conversation, active, enCours, onOpen, onDelete }) {
         onClick={() => onOpen(conversation.id)}
         aria-current={active ? "page" : undefined}
         className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left"
-      >
-        <IconMessage size={15} className="mt-0.5 shrink-0 text-slate-400" />
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium text-slate-900">
-            {titreConversation(conversation)}
-          </span>
 
+      >
+        {logo ? (
+          <img
+            src={logo}
+            alt=""
+            className="mt-0.5 h-5 w-7 shrink-0 rounded bg-white object-contain ring-1 ring-slate-200"
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
+          />
+        ) : (
+          <IconMessage size={15} className="mt-0.5 shrink-0 text-slate-400" />
+        )}
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-slate-900">{titreConversation(conversation)}</span>
           <span className={`block text-xs ${enCours ? "text-amber-700" : "text-slate-500"}`}>
-            {enCours ? "Analyse en cours…" : dateConversation(conversation.maj)}
+            {enCours ? "En cours…" : dateConversation(conversation.maj)}
           </span>
         </span>
       </button>
@@ -114,21 +162,27 @@ function Discussion({ conversation, active, enCours, onOpen, onDelete }) {
   );
 }
 
+
 export default function Sidebar({
   open, onClose, onNew, historique, courante, enCoursIds = [], onOpen, onDelete,
-  ia, modeleIa, onModeleIa, styles, style, onStyle, couleurs, onCouleurs,
+  ia, modeleIa, onModeleIa, styles, style, onStyle, couleurs, onCouleurs, apercuCouleurs = null,
+  onGererModeles = () => {},
 }) {
+  const [reglagesOuverts, setReglagesOuverts] = useState(false);
+  const descriptionStyle =
+    style === "tous" ? "Un rapport par style" : styles.find((s) => s.nom === style)?.description;
+  const avecCouleurs =
+    (style === "entreprise" || style === "tous") && styles.some((s) => s.nom === "entreprise");
+  const resumeReglages = [modeleIa || "aucun modèle", libelleStyle(style)].filter(Boolean).join(" · ");
+
   return (
     <>
-      {open && (
-        <div className="fixed inset-0 z-30 bg-slate-900/40 md:hidden" onClick={onClose} aria-hidden="true" />
-      )}
+      {open && <div className="fixed inset-0 z-30 bg-slate-900/40 md:hidden" onClick={onClose} aria-hidden="true" />}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-slate-200 bg-slate-50 transition-transform md:static md:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-
         <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-slate-200 px-4">
           <Logo />
           <div className="min-w-0">
@@ -140,12 +194,13 @@ export default function Sidebar({
             onClick={onClose}
             aria-label="Fermer le panneau"
             className="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-200 md:hidden"
+
           >
             <IconX size={18} />
           </button>
         </div>
 
-        <div className="p-3">
+        <div className="shrink-0 p-3">
           <button
             type="button"
             onClick={onNew}
@@ -155,76 +210,114 @@ export default function Sidebar({
           </button>
         </div>
 
-        <div className="flex-1 space-y-6 overflow-y-auto px-3 pb-4">
-          <Section titre="Historique">
-            {historique.length === 0 ? (
-              <p className="px-2.5 text-xs text-slate-500">Vos analyses apparaîtront ici.</p>
-            ) : (
-              <div className="max-h-[40vh] space-y-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+          <h2 className="px-2.5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Historique</h2>
+          {historique.length === 0 ? (
+            <p className="px-2.5 text-xs text-slate-500">Vos analyses apparaîtront ici.</p>
+          ) : (
+            <div className="space-y-1">
+              {historique.map((c) => (
+                <Discussion
+                  key={c.id}
+                  conversation={c}
+                  active={c.id === courante}
+                  enCours={enCoursIds.includes(c.id)}
+                  onOpen={onOpen}
+                  onDelete={onDelete}
+                />
+              ))}
+            </div>
 
-                {historique.map((c) => (
-                  <Discussion
-                    key={c.id}
-                    conversation={c}
-                    active={c.id === courante}
-                    enCours={enCoursIds.includes(c.id)}
-                    onOpen={onOpen}
-                    onDelete={onDelete}
-                  />
-                ))}
-              </div>
-            )}
-          </Section>
-
-          <Section titre="Modèle d'IA" aide="Rédige les points clés et aide à lire les tableaux.">
-            {!ia.charge && <p className="px-2.5 text-xs text-slate-500">Chargement…</p>}
-            {ia.charge && ia.modeles.length === 0 && (
-              <p className="px-2.5 text-xs text-slate-500">
-                Aucun modèle trouvé. Vérifiez qu'Ollama est démarré.
-              </p>
-            )}
-            {ia.modeles.map((m) => (
-              <Option
-                key={m.nom}
-                selected={m.nom === modeleIa}
-                onClick={() => onModeleIa(m.nom)}
-                label={m.nom}
-                detail={m.taille ? formatSize(m.taille) : ""}
-              />
-            ))}
-          </Section>
-
-
-          <Section titre="Style du rapport">
-            {styles.map((s) => (
-              <Option
-                key={s.nom}
-                selected={s.nom === style}
-                onClick={() => onStyle(s.nom)}
-                label={libelleStyle(s.nom)}
-                detail={s.description}
-              />
-            ))}
-            {styles.length > 1 && (
-              <Option
-                selected={style === "tous"}
-                onClick={() => onStyle("tous")}
-                label="Tous les styles"
-                detail="Un rapport par style"
-              />
-            )}
-            {(style === "entreprise" || style === "tous") &&
-              styles.some((s) => s.nom === "entreprise") &&
-              couleurs && <CouleursEntreprise couleurs={couleurs} onCouleurs={onCouleurs} />}
-          </Section>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 border-t border-slate-200 px-4 py-3 text-xs text-slate-500">
-          <span className={`h-2 w-2 rounded-full ${ia.disponible ? "bg-emerald-500" : "bg-red-500"}`} />
-          {ia.disponible ? "Ollama connecté · traitement local" : "Ollama injoignable"}
+        <div className="shrink-0 border-t border-slate-200 bg-slate-50">
+          <button
+            type="button"
+            onClick={() => setReglagesOuverts((o) => !o)}
+            aria-expanded={reglagesOuverts}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition hover:bg-slate-100"
+          >
+            <IconAdjustmentsHorizontal size={16} className="shrink-0 text-slate-500" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-slate-700">Réglages de la discussion</span>
+              <span className="block truncate text-[11px] text-slate-500">{resumeReglages}</span>
+            </span>
+            <IconChevronDown
+              size={16}
+              className={`shrink-0 text-slate-400 transition-transform ${reglagesOuverts ? "rotate-180" : ""}`}
+            />
+          </button>
+
+          {reglagesOuverts && (
+            <div className="space-y-2.5 px-4 pb-3">
+              <Reglage libelle="Modèle d'IA">
+                <select
+                  value={modeleIa}
+                  onChange={(e) => onModeleIa(e.target.value)}
+                  disabled={ia.modeles.length === 0}
+                  className={CHAMP}
+                >
+                  {ia.modeles.length === 0 && (
+                    <option value="">{ia.charge ? "Aucun modèle installé" : "Chargement…"}</option>
+
+                  )}
+                  {ia.modeles.map((m) => (
+                    <option key={m.nom} value={m.nom}>
+                      {m.nom}
+                      {m.taille ? ` (${formatSize(m.taille)})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </Reglage>
+              <button
+                type="button"
+                onClick={onGererModeles}
+                className="-mt-1 text-xs font-medium text-indigo-700 transition hover:text-indigo-900 hover:underline"
+              >
+                Gérer les modèles d'IA…
+              </button>
+              <Reglage libelle="Style du rapport" aide={descriptionStyle}>
+                <select
+                  value={style}
+                  onChange={(e) => onStyle(e.target.value)}
+                  disabled={styles.length === 0}
+                  className={CHAMP}
+                >
+                  {styles.length === 0 && <option value="">Chargement…</option>}
+                  {styles.map((s) => (
+                    <option key={s.nom} value={s.nom}>
+                      {libelleStyle(s.nom)}
+                    </option>
+                  ))}
+                  {styles.length > 1 && <option value="tous">Tous les styles</option>}
+                </select>
+              </Reglage>
+
+              {avecCouleurs && couleurs && (
+                <CouleursEntreprise couleurs={couleurs} onCouleurs={onCouleurs} apercu={apercuCouleurs} />
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-500">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              !ia.disponible ? "bg-red-500" : ia.modeles.length ? "bg-emerald-500" : "bg-amber-500"
+            }`}
+          />
+          {!ia.disponible ? (
+            "Ollama injoignable"
+          ) : ia.modeles.length ? (
+            "Ollama connecté · traitement local"
+          ) : (
+            <button type="button" onClick={onGererModeles} className="font-medium text-amber-700 hover:underline">
+              Aucun modèle installé · en installer un
+            </button>
+          )}
         </div>
       </aside>
     </>
   );
 }
-

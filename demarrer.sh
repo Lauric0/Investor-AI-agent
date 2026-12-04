@@ -77,12 +77,9 @@ vert "✓ Tous les fichiers sont présents"
 etape "3/6 Configuration"
 # ------------------------------------------------------------------
 touch .env
-if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then echo >> .env; fi
-if grep -q '^UID_HOTE=' .env; then
-  sed -i "s/^UID_HOTE=.*/UID_HOTE=$(id -u)/" .env
-else
-  echo "UID_HOTE=$(id -u)" >> .env
-fi
+grep -v '^UID_HOTE=' .env > .env.tmp || true
+echo "UID_HOTE=$(id -u)" >> .env.tmp
+mv .env.tmp .env
 vert "✓ .env : UID_HOTE=$(id -u)"
 
 # ------------------------------------------------------------------

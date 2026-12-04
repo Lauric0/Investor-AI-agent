@@ -102,7 +102,7 @@ export default function Composer({
               <button
                 type="submit"
                 aria-label="Envoyer"
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white transition hover:bg-slate-700 ${
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--marque,#0f172a)] text-white transition hover:opacity-90 ${
                   busy ? "cursor-wait opacity-50" : ""
                 }`}
               >

@@ -59,3 +59,26 @@ export function libelleStyle(nom) {
   if (nom === "entreprise") return "Couleurs de l’entreprise";
   return nom.charAt(0).toUpperCase() + nom.slice(1);
 }
+
+// --- Modèles d'IA : bibliothèque Ollama, installation, suppression ---
+export async function fetchBibliotheque(tri) {
+  return lireJson(await fetch(`/modeles-ia/bibliotheque?tri=${encodeURIComponent(tri)}`));
+}
+
+export async function fetchVersions(nom) {
+  return lireJson(await fetch(`/modeles-ia/versions/${encodeURIComponent(nom)}`));
+}
+
+export async function installerModele(nom) {
+  const form = new FormData();
+  form.append("nom", nom);
+  return lireJson(await fetch("/modeles-ia/installer", { method: "POST", body: form }));
+}
+
+export async function fetchTelechargements() {
+  return lireJson(await fetch("/modeles-ia/telechargements"));
+}
+
+export async function supprimerModele(nom) {
+  return lireJson(await fetch(`/modeles-ia/${encodeURIComponent(nom)}`, { method: "DELETE" }));
+}

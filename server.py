@@ -1,20 +1,20 @@
 """
 server.py : passerelle entre l'interface Pilou (React, dossier Stark/) et l'agent d'analyse financière.
 
-    navigateur ──► POST /chat   (message, PDF, style, modèle d'IA, session, relance, document, couleurs)
+    navigateur ──► POST /chat       (message, PDF, style, modèle d'IA, session, relance, document, couleurs)
                ◄── { reply, files, error, document, meta }
-               ──► GET /progression/<session>   (étape de l'analyse ou de la réflexion en cours)
+               ──► POST /reglages   (réglages modifiés pendant le traitement : pris en compte aussitôt)
+               ──► GET /progression/<session>
                ──► GET /files/<travail>/<fichier>[?download=true]
-               ──► GET /modeles      (styles de rapport définis dans R_model.py)
-               ──► GET /modeles-ia   (modèles d'IA installés dans Ollama)
+               ──► GET /modeles, GET /modeles-ia
 
-Chaque discussion (session) a une mémoire conservée sur le disque (travaux/memoires/) :
-ses derniers échanges et les résultats de ses analyses. À chaque message, le modèle d'IA
-lit cette mémoire, comprend la demande et choisit : répondre à partir des chiffres déjà
-calculés, relancer une analyse (autre style, cours, exercice…) ou poser une question.
+Chaque discussion (session) est indépendante : sa mémoire (échanges et analyses), ses libellés
+appris et ses réglages lui sont propres (travaux/memoires/). À chaque message, le modèle d'IA lit
+la mémoire, comprend la demande et choisit : répondre à partir des chiffres déjà calculés,
+relancer une analyse ou poser une question.
 
-Plusieurs analyses peuvent tourner en même temps (MAX_ANALYSES), chacune dans son propre
-dossier (travaux/<identifiant>/). L'agent est lancé tel quel, en sous-processus.
+Pendant une analyse, le fichier reglages.json du dossier de travail reflète les derniers
+réglages de la discussion ; l'agent le relit avant chaque appel à l'IA et avant la mise en page.
 
 Lancement   : uvicorn server:app --host 0.0.0.0 --port 8000
 Dépendances : fastapi, uvicorn[standard], python-multipart, requests
@@ -57,6 +57,7 @@ if not OLLAMA_HOST.startswith("http"):
     OLLAMA_HOST = "http://" + OLLAMA_HOST
 MODELE_DEFAUT = os.getenv("MODELE", "qwen3.5:4b")
 RESUME = "resume_agent.json"
+REGLAGES = "reglages.json"
 TYPES = {".png": "image", ".jpg": "image", ".jpeg": "image", ".pdf": "pdf", ".xlsx": "excel"}
 ORDRE = {"image": 0, "pdf": 1, "excel": 2}
 RELANCE = re.compile(r"refai|relanc|regener|recommence|autre (?:modele|style)|encore")
@@ -88,6 +89,8 @@ app = FastAPI(title="Pilou · analyse financière")
 analyses = asyncio.Semaphore(MAX_ANALYSES)
 dernier_pdf: dict[str, Path] = {}          # session -> dernier PDF analysé
 progressions: dict[str, "Suivi"] = {}      # session -> avancement en cours
+reglages_actifs: dict[str, dict] = {}      # session -> réglages du traitement en cours
+dossiers_actifs: dict[str, Path] = {}      # session -> dossier de l'analyse en cours
 _cache_themes = {"mtime": None, "themes": {}}
 
 
@@ -132,6 +135,10 @@ def normaliser(texte: str) -> str:
 
 def nettoyer_session(session: str) -> str:
     return re.sub(r"[^\w-]", "", session or "")[:64] or "defaut"
+
+
+def normaliser_couleurs(couleurs: str) -> str:
+    return ",".join(re.findall(r"#[0-9a-fA-F]{6}", couleurs or ""))[:40]
 
 
 def nb(v, dec=0) -> str:
@@ -254,14 +261,29 @@ def copier_pdf(ancien: Path, dossier: Path) -> Path:
     return nouveau
 
 
+def ecrire_reglages(session: str):
+    """Réglages en cours de la discussion, relus par l'agent pendant l'analyse."""
+    dossier = dossiers_actifs.get(session)
+    if not dossier:
+        return
+    chemin = dossier / REGLAGES
+    temporaire = chemin.with_suffix(".tmp")
+    try:
+        temporaire.write_text(json.dumps(reglages_actifs.get(session, {}), ensure_ascii=False),
+                              encoding="utf-8")
+        os.replace(temporaire, chemin)
+    except OSError as e:
+        print(f"⚠️  Réglages non transmis à l'agent ({e})")
+
+
 async def lancer_agent(pdf: Path, styles: list, modele_ia: str, dossier: Path, suivi: Suivi,
-                       couleurs: str = "", parametres: dict | None = None):
+                       couleurs: str = "", parametres: dict | None = None, libelles: str = ""):
     """Lance agent.py et lit son journal en direct. Renvoie (code retour, journal)."""
     env = {**os.environ,
            "MODELE": modele_ia,
            "NB_THREADS": os.getenv("NB_THREADS") or str(max(1, (os.cpu_count() or 2) // MAX_ANALYSES)),
-           "COULEURS_ENTREPRISE": ",".join(re.findall(r"#[0-9a-fA-F]{6}", couleurs or ""))[:40],
-           "FICHIER_MODELES": str(R_MODEL), "FICHIER_LIBELLES": str(LIBELLES),
+           "COULEURS_ENTREPRISE": normaliser_couleurs(couleurs),
+           "FICHIER_MODELES": str(R_MODEL), "FICHIER_LIBELLES": libelles or str(LIBELLES),
            "FICHIER_RESUME": RESUME, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
     for cle in ("MODELE_RAPPORT", "COURS", "NB_ACTIONS", "ANNEE", "ENTREPRISE"):
         env.pop(cle, None)                           # seuls les paramètres de la demande comptent
@@ -302,7 +324,7 @@ def lire_resume(dossier: Path):
 def lister_fichiers(travail: str, dossier: Path, resume) -> list:
     noms = (resume or {}).get("fichiers") or \
         [p.name for p in dossier.iterdir() if p.is_file() and p.suffix.lower() in TYPES
-         and p.name not in ("journal.txt", RESUME)]
+         and p.name not in ("journal.txt", RESUME, REGLAGES)]
     fichiers = []
     for nom in dict.fromkeys(noms):
         p = dossier / nom
@@ -449,10 +471,14 @@ def contexte_memoire(memoire: dict, themes: dict, document: str) -> str:
         lignes.append("Aucune analyse n'a encore été réalisée dans cette discussion.")
         return "\n".join(lignes)
     derniere = liste[-1]
-    lignes.append("Dernière analyse réalisée (données exactes, en JSON) :")
+    lignes.append("Dernière analyse réalisée (document courant, données exactes, en JSON) :")
     lignes.append(json.dumps({"pdf": derniere.get("pdf"), "styles": derniere.get("styles"),
                               "parametres": derniere.get("parametres"),
                               **derniere.get("resume", {})}, ensure_ascii=False))
+    if len(liste) > 1:
+        lignes.append("Analyses antérieures de cette discussion (autres fichiers) : ne t’en sers "
+                      "que si l’utilisateur y fait explicitement référence ; sinon, réponds sur "
+                      "le document courant.")
     for a in liste[:-1]:
         r = a.get("resume", {})
         lignes.append(f"Analyse antérieure : {a.get('pdf')} · {r.get('societe')} · "
@@ -542,9 +568,10 @@ def decider(message: str, memoire: dict, themes: dict, ia: str, document: str):
 
 
 def commenter(question: str, memoire: dict, themes: dict, ia: str) -> str:
-    """Réponse de l'IA à la demande qui accompagnait le PDF, d'après l'analyse obtenue."""
+    """Réponse de l'IA à la demande qui accompagnait le PDF, d'après l'analyse de ce seul fichier."""
+    derniere = {"analyses": memoire.get("analyses", [])[-1:]}
     messages = [
-        {"role": "system", "content": f"{SYSTEME}\n\n{contexte_memoire(memoire, themes, 'rapport analysé')}"},
+        {"role": "system", "content": f"{SYSTEME}\n\n{contexte_memoire(derniere, themes, 'rapport analysé')}"},
         {"role": "user", "content": (
             f"Je viens de joindre le rapport avec cette demande : « {question} ». Réponds à ma "
             "demande en t'appuyant uniquement sur l'analyse qui vient d'être réalisée, en 2 à 5 "
@@ -562,8 +589,16 @@ def commenter(question: str, memoire: dict, themes: dict, ia: str) -> str:
 # ------------------------------------------------------------------
 async def analyser(session, memoire, themes, question, travail, dossier, pdf, styles, ia,
                    couleurs, params, suivi, annonce="", commentaire=False):
+    # Réglages modifiés pendant la réflexion de l'IA : ils l'emportent
+    actifs = reglages_actifs.setdefault(session, {})
+    ia = actifs.get("modele_ia", ia)
+    styles = actifs.get("styles", styles)
+    couleurs = actifs.get("couleurs", normaliser_couleurs(couleurs))
+    actifs.update({"modele_ia": ia, "styles": styles, "couleurs": couleurs})
+    dossiers_actifs[session] = dossier
+    ecrire_reglages(session)
+
     dernier_pdf[session] = pdf
-    meta = {"modele_ia": ia, "styles": styles, "document_nom": pdf.name}
     env_sup = {k: v for k, v in params.items() if k != "styles"}
     suivi.analyse()
     if analyses.locked():
@@ -572,8 +607,14 @@ async def analyser(session, memoire, themes, question, travail, dossier, pdf, st
         suivi.fixer("Démarrage de l'analyse", 2)
         print(f"→ Analyse {travail} : {pdf.name} · {ia} · {', '.join(styles)} · {env_sup or ''}")
         debut = time.monotonic()
-        code, journal = await lancer_agent(pdf, styles, ia, dossier, suivi, couleurs, env_sup)
-        meta["duree"] = round(time.monotonic() - debut)
+        code, journal = await lancer_agent(pdf, styles, ia, dossier, suivi, couleurs, env_sup,
+                                           str(MEMOIRES / f"{session}.libelles.json"))
+        duree = round(time.monotonic() - debut)
+
+    # Réglages finalement appliqués (éventuellement modifiés pendant l'analyse)
+    finaux = reglages_actifs.get(session, {})
+    ia, styles = finaux.get("modele_ia", ia), finaux.get("styles", styles)
+    meta = {"modele_ia": ia, "styles": styles, "document_nom": pdf.name, "duree": duree}
 
     question = question or f"[Rapport joint : {pdf.name}]"
     fichiers, erreur = [], True
@@ -595,9 +636,11 @@ async def analyser(session, memoire, themes, question, travail, dossier, pdf, st
                 "document": travail, "pdf": pdf.name, "date": time.time(), "styles": styles,
                 "parametres": env_sup, "resume": resume_court(resume)})
             texte = texte_reponse(resume)
+            meta["couleurs_marque"] = resume.get("couleurs_marque")
             if commentaire and not question.startswith("[Rapport joint"):
                 suivi.fixer("Réponse à votre demande", 99)
-                com = await asyncio.to_thread(commenter, question, memoire, themes, ia)
+                com = await asyncio.to_thread(commenter, question, memoire, themes,
+                                              reglages_actifs.get(session, {}).get("modele_ia", ia))
                 if com:
                     texte = f"{com}\n\n{texte}"
             if annonce:
@@ -617,13 +660,35 @@ def styles():
 def liste_modeles_ia():
     liste = sorted(modeles_ia(), key=lambda m: m["taille"])
     defaut = modele_ia_par_defaut([m["nom"] for m in liste])
-    return {"modeles": liste, "defaut": defaut, "disponible": bool(liste)}
+    return {"modeles": liste, "defaut": defaut, "disponible": bool(liste) or ollama_joignable()}
 
 
 @app.get("/progression/{session}")
 def progression(session: str):
     suivi = progressions.get(nettoyer_session(session))
     return suivi.etat() if suivi else {"actif": False}
+
+
+@app.post("/reglages")
+async def changer_reglages(session: str = Form(""), modele_ia: str = Form(""),
+                           modele: str = Form(""), couleurs: str = Form("")):
+    """Réglages modifiés dans l'interface pendant un traitement : appliqués aussitôt."""
+    session = nettoyer_session(session)
+    if session not in reglages_actifs:
+        return {"ok": True, "applique": False}          # aucun traitement en cours
+    actifs = reglages_actifs[session]
+    ia = modele_ia.strip()
+    if ia and re.fullmatch(r"[\w.:\-/]{1,100}", ia):
+        installes = [m["nom"] for m in await asyncio.to_thread(modeles_ia)]
+        if not installes or ia in installes:
+            actifs["modele_ia"] = ia
+    themes = charger_themes()
+    if modele and (modele in themes or modele == "tous"):
+        actifs["styles"] = choix_interface(modele, themes)
+    actifs["couleurs"] = normaliser_couleurs(couleurs)
+    ecrire_reglages(session)
+    print(f"↻ Réglages modifiés en cours de traitement : {actifs}")
+    return {"ok": True, "applique": True}
 
 
 @app.post("/chat")
@@ -638,6 +703,9 @@ async def chat(message: str = Form(""), modele: str = Form(""), modele_ia: str =
 
     # Modèle d'IA de la discussion : doit être installé dans Ollama (si Ollama répond)
     installes = [m["nom"] for m in await asyncio.to_thread(modeles_ia)]
+    if not installes and await asyncio.to_thread(ollama_joignable):
+        return reponse("Aucun modèle d'IA n'est installé. Ouvrez « Réglages de la discussion », "
+                       "puis « Gérer les modèles d'IA » pour en installer un.", erreur=True)
     ia = modele_ia.strip() or modele_ia_par_defaut(installes)
     if not re.fullmatch(r"[\w.:\-/]{1,100}", ia) or (installes and ia not in installes):
         return reponse(f"Le modèle d'IA « {ia} » n'est pas installé dans Ollama.", erreur=True)
@@ -651,6 +719,7 @@ async def chat(message: str = Form(""), modele: str = Form(""), modele_ia: str =
 
     suivi = Suivi("analyse" if avec_pdf or relancer == "1" else "reflexion")
     progressions[session] = suivi
+    reglages_actifs[session] = {}                    # changements faits pendant ce traitement
     try:
         # 1. Nouveau rapport joint : analyse, puis réponse de l'IA à la demande éventuelle
         if avec_pdf:
@@ -713,6 +782,152 @@ async def chat(message: str = Form(""), modele: str = Form(""), modele_ia: str =
         return reponse(texte, meta={"modele_ia": ia})
     finally:
         progressions.pop(session, None)
+        reglages_actifs.pop(session, None)
+        dossiers_actifs.pop(session, None)
+
+
+# ------------------------------------------------------------------
+# Modèles d'IA : installés et supprimés par l'utilisateur depuis l'interface
+# ------------------------------------------------------------------
+NOM_MODELE = re.compile(r"[a-z0-9][a-z0-9._\-/]{0,80}(:[\w.\-]{1,40})?")
+OLLAMA_SITE = "https://ollama.com"
+ENTETES_WEB = {"User-Agent": "Pilou/1.0 (analyse financiere)"}
+telechargements: dict[str, dict] = {}       # modèle -> avancement du téléchargement
+_cache_bibliotheque: dict[str, tuple] = {}  # clé -> (date, données)
+
+
+def ollama_joignable() -> bool:
+    try:
+        return requests.get(f"{OLLAMA_HOST}/api/version", timeout=3).ok
+    except requests.RequestException:
+        return False
+
+
+def _en_cache(cle: str, duree: int, calcul):
+    date, valeur = _cache_bibliotheque.get(cle, (0, None))
+    if valeur is None or time.time() - date > duree:
+        valeur = calcul()
+        _cache_bibliotheque[cle] = (time.time(), valeur)
+    return valeur
+
+
+def bibliotheque_ollama(tri: str) -> list:
+    """Modèles de la bibliothèque Ollama, les plus récents ou les plus populaires (cache 1 h)."""
+    def calcul():
+        params = {"o": "newest"} if tri == "recents" else {}
+        rep = requests.get(f"{OLLAMA_SITE}/search", params=params, headers=ENTETES_WEB, timeout=15)
+        rep.raise_for_status()
+        noms = re.findall(r'href="/library/([a-z0-9][a-z0-9._\-]*)"', rep.text)
+        return list(dict.fromkeys(noms))[:60]
+    return _en_cache(f"bibliotheque:{tri}", 3600, calcul)
+
+
+def versions_ollama(nom: str) -> list:
+    """Versions (tailles) disponibles d'un modèle, hors versions « cloud »."""
+    def calcul():
+        rep = requests.get(f"{OLLAMA_SITE}/library/{nom}/tags", headers=ENTETES_WEB, timeout=15)
+        rep.raise_for_status()
+        tags = re.findall(rf'href="/library/{re.escape(nom)}:([\w.\-]+)"', rep.text)
+        return [f"{nom}:{t}" for t in dict.fromkeys(tags) if "cloud" not in t][:40]
+    return _en_cache(f"versions:{nom}", 3600, calcul)
+
+
+def _statut_pull(statut: str) -> str:
+    s = (statut or "").lower()
+    if s.startswith("pulling manifest"):
+        return "Préparation"
+    if s.startswith(("pulling", "downloading")):
+        return "Téléchargement"
+    if s.startswith("verifying"):
+        return "Vérification"
+    if s.startswith(("writing", "removing")):
+        return "Finalisation"
+    if s == "success":
+        return "Installé"
+    return statut or "En cours"
+
+
+def telecharger(nom: str):
+    """Téléchargement d'un modèle par Ollama, avec suivi de l'avancement (fil séparé)."""
+    etat = telechargements[nom]
+    try:
+        with requests.post(f"{OLLAMA_HOST}/api/pull", json={"model": nom, "name": nom, "stream": True},
+                           stream=True, timeout=(10, 3600)) as rep:
+            rep.raise_for_status()
+            for ligne in rep.iter_lines():
+                if not ligne:
+                    continue
+                d = json.loads(ligne)
+                if d.get("error"):
+                    raise RuntimeError(d["error"])
+                etat["statut"] = _statut_pull(d.get("status", ""))
+                if d.get("total"):
+                    etat["pourcent"] = round(100 * d.get("completed", 0) / d["total"])
+        etat.update(statut="Installé", pourcent=100, fini=True, fin=time.time())
+        print(f"✓ Modèle installé : {nom}")
+    except Exception as e:                                   # noqa: BLE001
+        message = str(e)
+        if "file does not exist" in message or "not found" in message.lower():
+            message = "Ce modèle n'existe pas dans la bibliothèque Ollama. Vérifiez son nom et sa version."
+        etat.update(statut="Échec", erreur=message[:300], fini=True, fin=time.time())
+        print(f"✗ Installation de {nom} impossible : {message}")
+
+
+@app.get("/modeles-ia/bibliotheque")
+async def bibliotheque(tri: str = "recents"):
+    try:
+        return {"modeles": await asyncio.to_thread(bibliotheque_ollama,
+                                                   "recents" if tri == "recents" else "populaires"),
+                "erreur": ""}
+    except (requests.RequestException, ValueError):
+        return {"modeles": [], "erreur": "La bibliothèque Ollama est injoignable depuis le serveur."}
+
+
+@app.get("/modeles-ia/versions/{nom}")
+async def versions(nom: str):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._\-]{0,80}", nom):
+        raise HTTPException(400, "Nom de modèle invalide")
+    try:
+        return {"versions": await asyncio.to_thread(versions_ollama, nom), "erreur": ""}
+    except (requests.RequestException, ValueError):
+        return {"versions": [], "erreur": "Versions indisponibles pour ce modèle."}
+
+
+@app.post("/modeles-ia/installer")
+async def installer_modele(nom: str = Form("")):
+    nom = re.sub(r"^ollama\s+(pull|run)\s+", "", nom.strip().lower())
+    if not NOM_MODELE.fullmatch(nom):
+        return {"ok": False, "erreur": "Nom de modèle invalide (exemple : qwen3.5:9b)."}
+    if nom in telechargements and not telechargements[nom]["fini"]:
+        return {"ok": True}
+    telechargements[nom] = {"statut": "Démarrage", "pourcent": 0, "erreur": "",
+                            "fini": False, "debut": time.time(), "fin": None}
+    asyncio.get_running_loop().run_in_executor(None, telecharger, nom)
+    print(f"→ Installation demandée : {nom}")
+    return {"ok": True}
+
+
+@app.get("/modeles-ia/telechargements")
+def liste_telechargements():
+    limite = time.time() - 600                    # terminés depuis plus de 10 min : oubliés
+    for nom in [n for n, e in telechargements.items() if e["fini"] and (e["fin"] or 0) < limite]:
+        telechargements.pop(nom, None)
+    return {"telechargements": [{"nom": n, **e} for n, e in telechargements.items()]}
+
+
+@app.delete("/modeles-ia/{nom:path}")
+async def supprimer_modele(nom: str):
+    if not NOM_MODELE.fullmatch(nom):
+        raise HTTPException(400, "Nom de modèle invalide")
+    try:
+        rep = await asyncio.to_thread(lambda: requests.delete(
+            f"{OLLAMA_HOST}/api/delete", json={"model": nom, "name": nom}, timeout=30))
+    except requests.RequestException:
+        return {"ok": False, "erreur": "Ollama est injoignable."}
+    if rep.status_code == 404:
+        return {"ok": False, "erreur": "Modèle introuvable."}
+    print(f"✓ Modèle supprimé : {nom}" if rep.ok else f"✗ Suppression de {nom} : {rep.text[:200]}")
+    return {"ok": rep.ok, "erreur": "" if rep.ok else rep.text[:200]}
 
 
 @app.get("/files/{travail}/{nom}")

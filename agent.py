@@ -47,6 +47,8 @@ import pdfplumber
 import requests
 from pypdf import PdfReader
 
+from couleurs_marque import couleurs_entreprise
+
 # ------------------------------------------------------------------
 # 0. Configuration (variables d'environnement, toutes facultatives)
 # ------------------------------------------------------------------
@@ -770,10 +772,23 @@ def filtrer_aberrants(r: pd.DataFrame):
 # ------------------------------------------------------------------
 # 6. Modèle local (Ollama)
 # ------------------------------------------------------------------
+FICHIER_REGLAGES = "reglages.json"   # écrit par server.py si les réglages changent en cours de route
+
+
+def lire_reglages() -> dict:
+    """Réglages modifiés depuis l'interface pendant l'analyse (modèle d'IA, styles, couleurs)."""
+    try:
+        with open(FICHIER_REGLAGES, encoding="utf-8") as f:
+            r = json.load(f)
+        return r if isinstance(r, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def appeler_llm(prompt: str, json_mode=False, num_predict=300, afficher=True) -> str:
     url = f"{OLLAMA_URL}/api/chat"
     charge = {
-        "model": MODELE,
+        "model": lire_reglages().get("modele_ia") or MODELE,
 
         "messages": [{"role": "user", "content": prompt}],
         "stream": True,
@@ -1256,6 +1271,7 @@ def identifier_societe(bruts: list, chemin: str) -> dict:
     for n in noms_cites(bruts):
         ajouter(n, "nom cité dans le PDF")
 
+    qid = ""
     # Nom retenu uniquement après vérification en ligne
     if ENTREPRISE_ENV:
         nom, source_nom, verifie, verification = ENTREPRISE_ENV, "variable ENTREPRISE", True, \
@@ -1292,7 +1308,7 @@ def identifier_societe(bruts: list, chemin: str) -> dict:
     print(f"  Cotation : {[BOURSES[c][0] for c in codes] or 'inconnue'} · "
           f"symbole {symbole or '?'} · ISIN {isin or '?'}")
     return {"nom": nom, "codes": codes, "symbole": symbole, "isin": isin,
-            "verifie": verifie, "verification": verification}
+            "verifie": verifie, "verification": verification, "qid": qid}
 
 
 
@@ -1536,6 +1552,7 @@ def main():
     # Société : nom, bourse, symbole, ISIN (lus dans le PDF)
     infos = identifier_societe(bruts, CHEMIN_PDF)
     ENTREPRISE = infos["nom"]
+    couleurs = couleurs_entreprise(chemin, os.getenv("COULEURS_ENTREPRISE", ""), infos.get("qid", "")) if "entreprise" in modeles else None
     if not infos.get("verifie"):
         avertissements.append(infos["verification"])
 
@@ -1645,13 +1662,34 @@ def main():
             "- un avis prudent sur les dividendes.\n"
             "Aucune autre phrase."
         )
-        print(f"\nRédaction des points clés avec {MODELE}…\n")
+        print(f"\nRédaction des points clés avec {lire_reglages().get('modele_ia') or MODELE}…\n")
         t1 = time.perf_counter()
         try:
             puces = extraire_puces(appeler_llm(prompt))
             print(f"(rédigé en {time.perf_counter() - t1:.0f} s)")
         except (requests.exceptions.RequestException, RuntimeError) as e:
             print(f"⚠️  Modèle indisponible ({e}) : rapport généré sans points clés.")
+
+    # Réglages modifiés depuis l'interface pendant l'analyse : pris en compte pour la mise en page
+    reglages = lire_reglages()
+    styles_demandes = [s for s in reglages.get("styles", []) if s in rm.THEMES]
+    if styles_demandes and styles_demandes != modeles:
+        print(f"  Styles modifiés en cours d'analyse : {', '.join(styles_demandes)}")
+        modeles = styles_demandes
+    if "couleurs" in reglages and reglages["couleurs"] != os.getenv("COULEURS_ENTREPRISE", ""):
+        print("  Couleurs modifiées en cours d'analyse")
+        couleurs, info_couleurs = couleurs_entreprise_detail(chemin, reglages["couleurs"], infos.get("qid", ""))
+
+
+    # Réglages modifiés depuis l'interface pendant l'analyse : pris en compte pour la mise en page
+    reglages = lire_reglages()
+    styles_demandes = [s for s in reglages.get("styles", []) if s in rm.THEMES]
+    if styles_demandes and styles_demandes != modeles:
+        print(f"  Styles modifiés en cours d'analyse : {', '.join(styles_demandes)}")
+        modeles = styles_demandes
+    if "couleurs" in reglages and reglages["couleurs"] != os.getenv("COULEURS_ENTREPRISE", ""):
+        print("  Couleurs modifiées en cours d'analyse")
+        couleurs, info_couleurs = couleurs_entreprise_detail(chemin, reglages["couleurs"], infos.get("qid", ""))
 
     # Mise en page : entièrement déléguée à R_model.py
     note = note_controle + "".join(f"{a} " for a in avertissements)
