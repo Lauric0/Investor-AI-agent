@@ -7,6 +7,8 @@ import FilePreview from "./components/FilePreview.jsx";
 import ProgressCard from "./components/ProgressCard.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import { fetchModelesIa, fetchStyles, libelleStyle, sendMessage } from "./lib/api.js";
+import { chargerConversations, enregistrerConversations } from "./lib/historique.js";
+import { COULEURS_DEFAUT, couleursDe, couleursEnvoyees } from "./lib/couleurs.js";
 
 const MAX_SIZE = 50 * 1024 * 1024; // 50 Mo, comme le serveur
 
@@ -14,14 +16,25 @@ const MAX_SIZE = 50 * 1024 * 1024; // 50 Mo, comme le serveur
 const newId = () =>
   crypto.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36);
 
+const nouvelleConversation = () => ({
+  id: newId(),
+  session: newId(),
+  messages: [],
+  couleurs: { ...COULEURS_DEFAUT },
+  cree: Date.now(),
+  maj: Date.now(),
+});
+
 export default function App() {
-  const [session, setSession] = useState(newId);
-  const [messages, setMessages] = useState([]);
+  const [conversations, setConversations] = useState(() => [
+    nouvelleConversation(),
+    ...chargerConversations(),
+  ]);
+  const [courante, setCourante] = useState(null);
   const [draft, setDraft] = useState("");
   const [file, setFile] = useState(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [startedAt, setStartedAt] = useState(null);
+  const [enCours, setEnCours] = useState({}); // id de discussion → { session, startedAt }
   const [editing, setEditing] = useState(null);
   const [preview, setPreview] = useState(null);
   const [dragging, setDragging] = useState(false);
@@ -31,6 +44,12 @@ export default function App() {
   const [ia, setIa] = useState({ modeles: [], defaut: "", disponible: false, charge: false });
   const [modeleIa, setModeleIa] = useState("");
   const endRef = useRef(null);
+
+  const conv = conversations.find((c) => c.id === courante) ?? conversations[0];
+  const messages = conv.messages;
+  const analyse = enCours[conv.id];          // analyse en cours dans cette discussion
+  const busy = Boolean(analyse);
+  const nbEnCours = Object.keys(enCours).length;
 
   useEffect(() => {
     fetchStyles()
@@ -48,6 +67,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    enregistrerConversations(conversations);
+  }, [conversations]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, busy]);
 
@@ -55,6 +78,18 @@ export default function App() {
   const documentCourant = derniers.find((m) => m.role === "agent" && m.document)?.document ?? "";
   const documentNom =
     derniers.map((m) => m.meta?.document_nom || m.attachment?.name).find(Boolean) ?? "";
+
+  function majCouleurs(modif) {
+    setConversations((liste) =>
+      liste.map((c) => (c.id === conv.id ? { ...c, couleurs: { ...couleursDe(c), ...modif } } : c))
+    );
+  }
+
+  function majMessages(id, modifier) {
+    setConversations((liste) =>
+      liste.map((c) => (c.id === id ? { ...c, messages: modifier(c.messages), maj: Date.now() } : c))
+    );
+  }
 
   function attachFile(f) {
     if (!f) return;
@@ -71,7 +106,11 @@ export default function App() {
   }
 
   async function run({ text, file: f = null, document = "", relancer = false, cutAt = null }) {
-    if (busy) return;
+    const cible = conv; // la réponse reviendra dans cette discussion, même si l'on en change
+    if (enCours[cible.id]) {
+      setError("Une analyse est déjà en cours dans cette discussion. Pour en lancer une autre en parallèle, cliquez sur « Nouvelle analyse ».");
+      return;
+    }
     const userMsg = {
       id: newId(),
       role: "user",
@@ -79,20 +118,20 @@ export default function App() {
       attachment: f ? { name: f.name, size: f.size } : null,
       fileObj: f,
     };
-    setMessages((prev) => {
-      const i = cutAt ? prev.findIndex((m) => m.id === cutAt) : -1;
-      return [...(i >= 0 ? prev.slice(0, i) : prev), userMsg];
+    majMessages(cible.id, (msgs) => {
+      const i = cutAt ? msgs.findIndex((m) => m.id === cutAt) : -1;
+      return [...(i >= 0 ? msgs.slice(0, i) : msgs), userMsg];
     });
-    setBusy(true);
-    setStartedAt(Date.now());
+    setEnCours((e) => ({ ...e, [cible.id]: { session: cible.session, startedAt: Date.now() } }));
     setSidebarOpen(false);
 
     try {
       const data = await sendMessage({
-        message: text, file: f, style, modeleIa, session, relancer, document,
+        message: text, file: f, style, modeleIa, session: cible.session, relancer, document,
+        couleurs: couleursEnvoyees(couleursDe(cible)),
       });
-      setMessages((prev) => [
-        ...prev,
+      majMessages(cible.id, (msgs) => [
+        ...msgs,
         {
           id: newId(),
           role: "agent",
@@ -105,8 +144,8 @@ export default function App() {
         },
       ]);
     } catch {
-      setMessages((prev) => [
-        ...prev,
+      majMessages(cible.id, (msgs) => [
+        ...msgs,
         {
           id: newId(),
           role: "agent",
@@ -118,16 +157,22 @@ export default function App() {
         },
       ]);
     } finally {
-      setBusy(false);
-      setStartedAt(null);
+      setEnCours((e) => {
+        const suite = { ...e };
+        delete suite[cible.id];
+        return suite;
+      });
     }
   }
 
   function handleSend() {
-    if (busy) return;
     const text = draft.trim();
     if (!text && !file) {
       setError("Rédigez une demande ou joignez un rapport PDF.");
+      return;
+    }
+    if (busy) {
+      setError("Une analyse est déjà en cours dans cette discussion. Pour en lancer une autre en parallèle, cliquez sur « Nouvelle analyse ».");
       return;
     }
     if (editing) {
@@ -179,21 +224,57 @@ export default function App() {
     setDraft("");
   }
 
-  function newConversation() {
-    if (busy) return;
-    setMessages([]);
-    setSession(newId());
+  function reinitialiserSaisie() {
+    setEditing(null);
     setDraft("");
     setFile(null);
-    setEditing(null);
     setError("");
     setSidebarOpen(false);
   }
 
-  const resume = [
-    modeleIa || "modèle par défaut",
-    style ? libelleStyle(style) : "",
-  ].filter(Boolean).join(" · ");
+  function nouvelleAnalyse() {
+    reinitialiserSaisie();
+    if (conv.messages.length === 0) return; // déjà sur une discussion vierge
+    const vide = conversations.find((c) => c.messages.length === 0);
+    if (vide) {
+      setCourante(vide.id);
+      return;
+    }
+    const c = nouvelleConversation();
+    setConversations((liste) => [c, ...liste]);
+    setCourante(c.id);
+  }
+
+  function ouvrir(id) {
+    reinitialiserSaisie();
+    setCourante(id);
+  }
+
+  function supprimer(id) {
+    const msg = enCours[id]
+      ? "Une analyse est en cours dans cette discussion. La supprimer quand même ?"
+      : "Supprimer cette discussion de l'historique ?";
+    if (!window.confirm(msg)) return;
+    const reste = conversations.filter((c) => c.id !== id);
+    let vide = reste.find((c) => c.messages.length === 0);
+    const liste = vide ? reste : [(vide = nouvelleConversation()), ...reste];
+    setConversations(liste);
+    if (id === conv.id) setCourante(vide.id);
+  }
+
+  const historique = conversations
+    .filter((c) => c.messages.length > 0)
+    .sort((a, b) => b.maj - a.maj);
+
+  const resume = [modeleIa || "modèle par défaut", style ? libelleStyle(style) : ""]
+    .filter(Boolean)
+    .join(" · ");
+
+  const statut = busy
+    ? { texte: "Analyse en cours", style: "border-amber-200 bg-amber-50 text-amber-800", point: "animate-pulse bg-amber-500" }
+    : nbEnCours > 0
+      ? { texte: `${nbEnCours} analyse${nbEnCours > 1 ? "s" : ""} en cours ailleurs`, style: "border-slate-200 bg-slate-50 text-slate-700", point: "animate-pulse bg-slate-400" }
+      : { texte: "Prêt", style: "border-emerald-200 bg-emerald-50 text-emerald-800", point: "bg-emerald-500" };
 
   return (
     <div
@@ -214,14 +295,20 @@ export default function App() {
       <Sidebar
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
-        onNew={newConversation}
+        onNew={nouvelleAnalyse}
+        historique={historique}
+        courante={conv.id}
+        enCoursIds={Object.keys(enCours)}
+        onOpen={ouvrir}
+        onDelete={supprimer}
         ia={ia}
         modeleIa={modeleIa}
         onModeleIa={setModeleIa}
         styles={styles}
         style={style}
         onStyle={setStyle}
-        documentNom={documentNom}
+        couleurs={couleursDe(conv)}
+        onCouleurs={majCouleurs}
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col">
@@ -229,7 +316,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            aria-label="Ouvrir les réglages"
+            aria-label="Ouvrir le panneau"
             className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 md:hidden"
           >
             <IconMenu2 size={20} />
@@ -237,17 +324,9 @@ export default function App() {
           <p className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900">
             {documentNom || "Nouvelle analyse"}
           </p>
-          <span
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-              busy
-                ? "border-amber-200 bg-amber-50 text-amber-800"
-                : "border-emerald-200 bg-emerald-50 text-emerald-800"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${busy ? "animate-pulse bg-amber-500" : "bg-emerald-500"}`}
-            />
-            {busy ? "Analyse en cours" : "Prêt"}
+          <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${statut.style}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${statut.point}`} />
+            {statut.texte}
           </span>
         </header>
 
@@ -267,7 +346,9 @@ export default function App() {
                   canRegenerate={canRegenerate(m)}
                 />
               ))}
-              {busy && <ProgressCard startedAt={startedAt} modeleIa={modeleIa} />}
+              {analyse && (
+                <ProgressCard startedAt={analyse.startedAt} modeleIa={modeleIa} session={analyse.session} fichier={analyse.fichier} />
+              )}
               <div ref={endRef} />
             </div>
           )}

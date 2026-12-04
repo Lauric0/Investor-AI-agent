@@ -1,6 +1,7 @@
-import { IconCheck, IconFileTypePdf, IconPlus, IconX } from "@tabler/icons-react";
+import { IconCheck, IconMessage, IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import Logo from "./Logo.jsx";
 import { formatSize, libelleStyle } from "../lib/api.js";
+import { dateConversation, titreConversation } from "../lib/historique.js";
 
 function Section({ titre, aide, children }) {
   return (
@@ -28,6 +29,7 @@ function Option({ selected, onClick, label, detail }) {
         }`}
       >
         {selected && <IconCheck size={11} stroke={3} />}
+
       </span>
       <span className="min-w-0">
         <span className="block truncate text-sm font-medium text-slate-900">{label}</span>
@@ -37,8 +39,84 @@ function Option({ selected, onClick, label, detail }) {
   );
 }
 
+function CouleursEntreprise({ couleurs, onCouleurs }) {
+  return (
+    <div className="mx-0.5 mt-2 space-y-2.5 rounded-lg border border-slate-200 bg-white p-3">
+      <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+        <input
+          type="checkbox"
+          checked={couleurs.auto}
+          onChange={(e) => onCouleurs({ auto: e.target.checked })}
+          className="h-3.5 w-3.5 accent-indigo-600"
+        />
+        Détecter les couleurs dans le PDF
+      </label>
+      {!couleurs.auto && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {[["principale", "Principale"], ["secondaire", "Secondaire"]].map(([cle, libelle]) => (
+            <label key={cle} className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+              <input
+                type="color"
+                value={couleurs[cle]}
+                onChange={(e) => onCouleurs({ [cle]: e.target.value })}
+                aria-label={`Couleur ${libelle.toLowerCase()}`}
+                className="h-6 w-8 cursor-pointer rounded border border-slate-300 bg-white p-0"
+              />
+
+              {libelle}
+            </label>
+          ))}
+        </div>
+      )}
+      <p className="text-[11px] leading-snug text-slate-500">
+        {couleurs.auto
+          ? "Couleurs du logo, des bandeaux et des titres du rapport annuel."
+          : "Couleurs appliquées aux rapports de cette discussion."}
+      </p>
+    </div>
+  );
+}
+
+function Discussion({ conversation, active, enCours, onOpen, onDelete }) {
+  return (
+    <div
+      className={`group flex items-center gap-1 rounded-lg transition ${
+        active ? "bg-white shadow-sm ring-1 ring-slate-200" : "hover:bg-slate-100"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onOpen(conversation.id)}
+        aria-current={active ? "page" : undefined}
+        className="flex min-w-0 flex-1 items-start gap-2.5 px-2.5 py-2 text-left"
+      >
+        <IconMessage size={15} className="mt-0.5 shrink-0 text-slate-400" />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-medium text-slate-900">
+            {titreConversation(conversation)}
+          </span>
+
+          <span className={`block text-xs ${enCours ? "text-amber-700" : "text-slate-500"}`}>
+            {enCours ? "Analyse en cours…" : dateConversation(conversation.maj)}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => onDelete(conversation.id)}
+        aria-label="Supprimer la discussion"
+        title="Supprimer"
+        className="mr-1.5 shrink-0 rounded-md p-1 text-slate-400 transition hover:bg-slate-200 hover:text-red-600 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+      >
+        <IconTrash size={14} />
+      </button>
+    </div>
+  );
+}
+
 export default function Sidebar({
-  open, onClose, onNew, ia, modeleIa, onModeleIa, styles, style, onStyle, documentNom,
+  open, onClose, onNew, historique, courante, enCoursIds = [], onOpen, onDelete,
+  ia, modeleIa, onModeleIa, styles, style, onStyle, couleurs, onCouleurs,
 }) {
   return (
     <>
@@ -50,6 +128,7 @@ export default function Sidebar({
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
+
         <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-slate-200 px-4">
           <Logo />
           <div className="min-w-0">
@@ -59,7 +138,7 @@ export default function Sidebar({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fermer les réglages"
+            aria-label="Fermer le panneau"
             className="ml-auto rounded-md p-1.5 text-slate-500 hover:bg-slate-200 md:hidden"
           >
             <IconX size={18} />
@@ -77,6 +156,26 @@ export default function Sidebar({
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-3 pb-4">
+          <Section titre="Historique">
+            {historique.length === 0 ? (
+              <p className="px-2.5 text-xs text-slate-500">Vos analyses apparaîtront ici.</p>
+            ) : (
+              <div className="max-h-[40vh] space-y-1 overflow-y-auto">
+
+                {historique.map((c) => (
+                  <Discussion
+                    key={c.id}
+                    conversation={c}
+                    active={c.id === courante}
+                    enCours={enCoursIds.includes(c.id)}
+                    onOpen={onOpen}
+                    onDelete={onDelete}
+                  />
+                ))}
+              </div>
+            )}
+          </Section>
+
           <Section titre="Modèle d'IA" aide="Rédige les points clés et aide à lire les tableaux.">
             {!ia.charge && <p className="px-2.5 text-xs text-slate-500">Chargement…</p>}
             {ia.charge && ia.modeles.length === 0 && (
@@ -94,6 +193,7 @@ export default function Sidebar({
               />
             ))}
           </Section>
+
 
           <Section titre="Style du rapport">
             {styles.map((s) => (
@@ -113,18 +213,10 @@ export default function Sidebar({
                 detail="Un rapport par style"
               />
             )}
+            {(style === "entreprise" || style === "tous") &&
+              styles.some((s) => s.nom === "entreprise") &&
+              couleurs && <CouleursEntreprise couleurs={couleurs} onCouleurs={onCouleurs} />}
           </Section>
-
-          {documentNom && (
-            <Section titre="Document">
-              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
-                <IconFileTypePdf size={18} className="shrink-0 text-red-600" />
-                <span className="truncate text-sm text-slate-800" title={documentNom}>
-                  {documentNom}
-                </span>
-              </div>
-            </Section>
-          )}
         </div>
 
         <div className="flex items-center gap-2 border-t border-slate-200 px-4 py-3 text-xs text-slate-500">
@@ -135,3 +227,4 @@ export default function Sidebar({
     </>
   );
 }
+

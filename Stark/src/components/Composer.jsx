@@ -73,7 +73,7 @@ export default function Composer({
             placeholder={
               file
                 ? "Précisions éventuelles (facultatif)"
-                : "Joignez un rapport annuel ou demandez une nouvelle version du rapport"
+                : "Posez une question, demandez une autre version ou joignez un rapport annuel"
             }
             aria-label="Demande"
             className="block max-h-[200px] w-full resize-none bg-transparent px-4 pb-1 pt-3 text-[15px] leading-6 text-slate-900 outline-none placeholder:text-slate-400"

@@ -13,17 +13,15 @@ const JALONS = [
   ["Mise en page", 88],
 ];
 
-export default function ProgressCard({ startedAt, modeleIa, session }) {
+export default function ProgressCard({ startedAt, modeleIa, session, fichier = false }) {
   const [now, setNow] = useState(Date.now());
-  const [prog, setProg] = useState(null); // { etape, pourcent, cible, ecoule, recuLe }
+  const [prog, setProg] = useState(null); // { type, etape, pourcent, cible, ecoule, recuLe }
 
-  // Horloge locale pour animer la barre entre deux interrogations du serveur
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
   }, []);
 
-  // Avancement réel, lu sur le serveur toutes les 1,5 s
   useEffect(() => {
     let actif = true;
     const interroger = () =>
@@ -41,10 +39,24 @@ export default function ProgressCard({ startedAt, modeleIa, session }) {
   }, [session]);
 
   const total = startedAt ? (now - startedAt) / 1000 : 0;
-  const base = prog?.pourcent ?? 0;
 
-  // Pendant une étape longue, la barre avance doucement vers l'étape suivante
-  // sans jamais l'atteindre avant que le serveur ne la confirme.
+  // Réflexion de l'IA (question, demande à interpréter) : carte simple, sans étapes
+  if (prog?.type === "reflexion" || (!prog && !fichier)) {
+    return (
+      <div className="flex animate-fade-in gap-3">
+        <Logo size="sm" />
+        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-sm">
+          <IconLoader2 size={16} className="shrink-0 animate-spin text-indigo-600" />
+          <span className="font-medium text-slate-900">
+            {prog?.etape || "Pilou réfléchit à votre demande"}
+          </span>
+          <span className="tabular-nums text-slate-500">· {formatDuree(total)}</span>
+        </div>
+      </div>
+    );
+  }
+
+  const base = prog?.pourcent ?? 0;
   let pourcent;
   if (prog) {
     const t = prog.ecoule + (now - prog.recuLe) / 1000;
@@ -52,13 +64,11 @@ export default function ProgressCard({ startedAt, modeleIa, session }) {
   } else {
     pourcent = Math.min(1.5, total / 10);
   }
-
   const etape = !prog
     ? "Envoi du document"
     : prog.etape === "Rédaction des points clés" && modeleIa
       ? `Rédaction des points clés avec ${modeleIa}`
       : prog.etape;
-
   const courant = JALONS.reduce((i, [, p], k) => (base >= p ? k : i), -1);
   const affiche = Math.floor(pourcent);
 
@@ -73,7 +83,6 @@ export default function ProgressCard({ startedAt, modeleIa, session }) {
             {affiche} % · {formatDuree(total)}
           </span>
         </div>
-
         <div
           className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100"
           role="progressbar"
@@ -87,7 +96,6 @@ export default function ProgressCard({ startedAt, modeleIa, session }) {
             style={{ width: `${Math.max(2, pourcent)}%` }}
           />
         </div>
-
         <ol className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
           {JALONS.map(([nom], k) => {
             const fait = k < courant;
@@ -101,11 +109,7 @@ export default function ProgressCard({ startedAt, modeleIa, session }) {
               >
                 <span
                   className={`flex h-4 w-4 items-center justify-center rounded-full ${
-                    fait
-                      ? "bg-emerald-500 text-white"
-                      : enCours
-                        ? "bg-indigo-50 ring-1 ring-indigo-300"
-                        : "bg-slate-100"
+                    fait ? "bg-emerald-500 text-white" : enCours ? "bg-indigo-50 ring-1 ring-indigo-300" : "bg-slate-100"
                   }`}
                 >
                   {fait && <IconCheck size={10} stroke={3} />}

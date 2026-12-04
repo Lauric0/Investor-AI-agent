@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:11434:11434"
     environment:
       - OLLAMA_CONTEXT_LENGTH=16384   # contexte élargi pour les états financiers
+      - OLLAMA_NUM_PARALLEL=2              # plusieurs demandes d'IA à la fois
+      - OLLAMA_MAX_LOADED_MODELS=2         # deux modèles en mémoire si deux analyses en utilisent des différents
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -82,6 +84,8 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       - MODELE=${MODELE:-qwen3.5:4b}   # doit faire partie de la liste de ollama-pull
       - PYTHONUNBUFFERED=1
+      - CONSERVATION_HEURES=720            # rapports conservés 30 jours
+      - MAX_ANALYSES=2                     # analyses traitées en même temps
     ports:
       - "127.0.0.1:8000:8000"          # interface Pilou sur http://localhost:8000
     volumes:

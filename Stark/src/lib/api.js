@@ -3,7 +3,7 @@ async function lireJson(res) {
   return res.json();
 }
 
-export async function sendMessage({ message, file, style, modeleIa, session, relancer = false, document = "" }) {
+export async function sendMessage({ message, file, style, modeleIa, session, relancer = false, document = "", couleurs = "" }) {
   const form = new FormData();
   form.append("message", message ?? "");
   form.append("modele", style ?? "");
@@ -11,6 +11,7 @@ export async function sendMessage({ message, file, style, modeleIa, session, rel
   form.append("session", session ?? "");
   form.append("relancer", relancer ? "1" : "0");
   form.append("document", document ?? "");
+  form.append("couleurs", couleurs ?? "");
   if (file) form.append("file", file);
   return lireJson(await fetch("/chat", { method: "POST", body: form }));
   // { reply, files: [{ name, type, url }], error, document, meta }
@@ -55,5 +56,6 @@ export function libelleStyle(nom) {
   if (!nom) return "";
   if (nom === "tous") return "Tous les styles";
   if (nom === "editorial") return "Éditorial";
+  if (nom === "entreprise") return "Couleurs de l’entreprise";
   return nom.charAt(0).toUpperCase() + nom.slice(1);
 }

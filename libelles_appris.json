@@ -34,5 +34,9 @@
   ],
   "dette_lt": [
     "dettes envers les etablissements de credit"
+  ],
+  "total_dettes": [
+    "current liabilities",
+    "liabilities and equity"
   ]
 }

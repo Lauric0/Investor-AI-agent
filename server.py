@@ -1,16 +1,20 @@
 """
 server.py : passerelle entre l'interface Pilou (React, dossier Stark/) et l'agent d'analyse financière.
 
-    navigateur ──► POST /chat   (message, PDF, style, modèle d'IA, session, relance, document)
+    navigateur ──► POST /chat   (message, PDF, style, modèle d'IA, session, relance, document, couleurs)
                ◄── { reply, files, error, document, meta }
-               ──► GET /progression/<session>   (étape et pourcentage de l'analyse en cours)
+               ──► GET /progression/<session>   (étape de l'analyse ou de la réflexion en cours)
                ──► GET /files/<travail>/<fichier>[?download=true]
                ──► GET /modeles      (styles de rapport définis dans R_model.py)
                ──► GET /modeles-ia   (modèles d'IA installés dans Ollama)
 
-Chaque demande s'exécute dans son propre dossier (travaux/<identifiant>/), une seule à la
-fois pour ménager la VM. L'agent est lancé tel quel, en sous-processus ; son journal est lu
-en direct pour suivre l'avancement.
+Chaque discussion (session) a une mémoire conservée sur le disque (travaux/memoires/) :
+ses derniers échanges et les résultats de ses analyses. À chaque message, le modèle d'IA
+lit cette mémoire, comprend la demande et choisit : répondre à partir des chiffres déjà
+calculés, relancer une analyse (autre style, cours, exercice…) ou poser une question.
+
+Plusieurs analyses peuvent tourner en même temps (MAX_ANALYSES), chacune dans son propre
+dossier (travaux/<identifiant>/). L'agent est lancé tel quel, en sous-processus.
 
 Lancement   : uvicorn server:app --host 0.0.0.0 --port 8000
 Dépendances : fastapi, uvicorn[standard], python-multipart, requests
@@ -41,10 +45,13 @@ AGENT = Path(os.getenv("AGENT_PY", str(DOSSIER / "agent.py")))
 R_MODEL = Path(os.getenv("FICHIER_MODELES", str(DOSSIER / "R_model.py")))
 LIBELLES = Path(os.getenv("FICHIER_LIBELLES", str(DOSSIER / "libelles_appris.json")))
 TRAVAUX = Path(os.getenv("DOSSIER_TRAVAUX", str(DOSSIER / "travaux")))
+MEMOIRES = TRAVAUX / "memoires"
 FRONTEND = Path(os.getenv("DOSSIER_FRONTEND", str(DOSSIER / "Stark" / "dist")))
 TAILLE_MAX = int(os.getenv("TAILLE_MAX_MO", "50")) * 1024 * 1024
 DUREE_MAX = int(os.getenv("DUREE_MAX_S", "1800"))            # 30 min par analyse
+DUREE_IA = int(os.getenv("DUREE_IA_S", "300"))               # 5 min par réponse de l'IA
 CONSERVATION_H = float(os.getenv("CONSERVATION_HEURES", "48"))
+MAX_ANALYSES = max(1, int(os.getenv("MAX_ANALYSES", "2")))   # analyses simultanées
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
 if not OLLAMA_HOST.startswith("http"):
     OLLAMA_HOST = "http://" + OLLAMA_HOST
@@ -53,6 +60,9 @@ RESUME = "resume_agent.json"
 TYPES = {".png": "image", ".jpg": "image", ".jpeg": "image", ".pdf": "pdf", ".xlsx": "excel"}
 ORDRE = {"image": 0, "pdf": 1, "excel": 2}
 RELANCE = re.compile(r"refai|relanc|regener|recommence|autre (?:modele|style)|encore")
+MAX_MESSAGES_MEMOIRE = 40           # échanges conservés par discussion
+MAX_ANALYSES_MEMOIRE = 5            # analyses conservées par discussion
+NB_MESSAGES_CONTEXTE = 12           # échanges relus par l'IA à chaque message
 
 # Étapes repérées dans le journal de l'agent : (texte affiché par l'agent, libellé, % atteint)
 ETAPES = [
@@ -73,18 +83,27 @@ ETAPES = [
 PALIERS = sorted({0, 2} | {p for *_, p in ETAPES})
 
 TRAVAUX.mkdir(parents=True, exist_ok=True)
+MEMOIRES.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="Pilou · analyse financière")
-un_a_la_fois = asyncio.Semaphore(1)
+analyses = asyncio.Semaphore(MAX_ANALYSES)
 dernier_pdf: dict[str, Path] = {}          # session -> dernier PDF analysé
-progressions: dict[str, "Suivi"] = {}      # session -> avancement de l'analyse en cours
+progressions: dict[str, "Suivi"] = {}      # session -> avancement en cours
 _cache_themes = {"mtime": None, "themes": {}}
 
 
 class Suivi:
-    """Avancement d'une analyse, déduit en direct du journal de l'agent."""
+    """Avancement d'une demande : réflexion de l'IA, puis éventuellement analyse."""
 
-    def __init__(self):
-        self.libelle, self.pourcent, self.depuis = "Préparation de l'analyse", 0, time.time()
+    def __init__(self, type_: str = "analyse"):
+        self.type = type_
+        self.libelle = ("Préparation de l'analyse" if type_ == "analyse"
+                        else "Pilou réfléchit à votre demande")
+        self.pourcent, self.depuis = 0, time.time()
+
+    def analyse(self):
+        if self.type != "analyse":
+            self.type, self.libelle, self.pourcent, self.depuis = (
+                "analyse", "Préparation de l'analyse", 0, time.time())
 
     def fixer(self, libelle: str, pourcent: int):
         if pourcent < self.pourcent or (pourcent == self.pourcent and libelle == self.libelle):
@@ -99,8 +118,9 @@ class Suivi:
 
     def etat(self) -> dict:
         cible = next((p for p in PALIERS if p > self.pourcent), 99)
-        return {"actif": True, "etape": self.libelle, "pourcent": self.pourcent,
-                "cible": cible, "ecoule": round(time.time() - self.depuis, 1)}
+        return {"actif": True, "type": self.type, "etape": self.libelle,
+                "pourcent": self.pourcent, "cible": cible,
+                "ecoule": round(time.time() - self.depuis, 1)}
 
 # ------------------------------------------------------------------
 # Outils
@@ -173,10 +193,9 @@ def choix_interface(modele: str, themes: dict) -> list:
 def aide(themes: dict) -> str:
     return ("Joignez le rapport annuel d'une société cotée au format PDF (10-K, document "
             "d'enregistrement universel, Geschäftsbericht…). Pilou en extrait les états "
-            "financiers, calcule les ratios clés et produit une synthèse investisseur d'une page.\n\n"
-            f"Styles disponibles : {', '.join(themes)}. Pour relancer l'analyse du document en "
-            "cours avec d'autres réglages, choisissez-les dans le panneau de gauche, puis "
-            "cliquez sur « Régénérer » sous la réponse.")
+            "financiers, calcule les ratios clés et produit une synthèse investisseur d'une page. "
+            "Vous pourrez ensuite poser vos questions sur les résultats, ou demander une autre "
+            f"version du rapport.\n\nStyles disponibles : {', '.join(themes)}.")
 
 
 def reponse(texte: str, fichiers=None, erreur=False, document="", meta=None) -> dict:
@@ -187,8 +206,11 @@ def reponse(texte: str, fichiers=None, erreur=False, document="", meta=None) -> 
 def nettoyer_anciens():
     limite = time.time() - CONSERVATION_H * 3600
     for d in TRAVAUX.iterdir():
-        if d.is_dir() and d.stat().st_mtime < limite:
+        if d.is_dir() and d != MEMOIRES and d.stat().st_mtime < limite:
             shutil.rmtree(d, ignore_errors=True)
+    for f in MEMOIRES.glob("*.json"):
+        if f.stat().st_mtime < limite:
+            f.unlink(missing_ok=True)
 
 
 async def enregistrer_pdf(upload: UploadFile, dossier: Path) -> Path:
@@ -232,13 +254,18 @@ def copier_pdf(ancien: Path, dossier: Path) -> Path:
     return nouveau
 
 
-async def lancer_agent(pdf: Path, styles: list, modele_ia: str, dossier: Path, suivi: Suivi):
+async def lancer_agent(pdf: Path, styles: list, modele_ia: str, dossier: Path, suivi: Suivi,
+                       couleurs: str = "", parametres: dict | None = None):
     """Lance agent.py et lit son journal en direct. Renvoie (code retour, journal)."""
     env = {**os.environ,
            "MODELE": modele_ia,
+           "NB_THREADS": os.getenv("NB_THREADS") or str(max(1, (os.cpu_count() or 2) // MAX_ANALYSES)),
+           "COULEURS_ENTREPRISE": ",".join(re.findall(r"#[0-9a-fA-F]{6}", couleurs or ""))[:40],
            "FICHIER_MODELES": str(R_MODEL), "FICHIER_LIBELLES": str(LIBELLES),
            "FICHIER_RESUME": RESUME, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-    env.pop("MODELE_RAPPORT", None)                  # le choix vient de l'interface
+    for cle in ("MODELE_RAPPORT", "COURS", "NB_ACTIONS", "ANNEE", "ENTREPRISE"):
+        env.pop(cle, None)                           # seuls les paramètres de la demande comptent
+    env.update(parametres or {})
     proc = await asyncio.create_subprocess_exec(
         sys.executable, str(AGENT), str(pdf), "--modele", ",".join(styles),
         cwd=dossier, env=env, stdin=asyncio.subprocess.DEVNULL,
@@ -287,12 +314,17 @@ def lister_fichiers(travail: str, dossier: Path, resume) -> list:
 
 
 def texte_reponse(r: dict) -> str:
+    """Message affiché dans l'interface à partir du résumé écrit par l'agent."""
     unite = r.get("unite") or ""
-    l = [f"Synthèse prête pour {r.get('societe') or 'la société'}, exercice "
-         f"{r.get('exercice', '?')} (montants en {unite or '?'})."]
+    periode = r.get("periode") or f"exercice {r.get('exercice', '?')}"
+    l = [f"Synthèse prête pour {r.get('societe') or 'la société'}, {periode} "
+         f"(montants en {unite or '?'})."]
+    if r.get("verification") and "vérifié sur" in r["verification"]:
+        l.append(r["verification"])
     ch = r.get("chiffres") or {}
-    morceaux = [f"{lib} : {nb(ch[c])} {unite}" for c, lib in
-                (("ca", "chiffre d'affaires"), ("resultat_net", "résultat net"))
+    libelle_ca = "produit net bancaire" if r.get("banque") else "chiffre d'affaires"
+    morceaux = [f"{lib} : {nb(ch[c])} {unite}"
+                for c, lib in (("ca", libelle_ca), ("resultat_net", "résultat net"))
                 if ch.get(c) is not None]
     if morceaux:
         l.append(" · ".join(morceaux).capitalize() + ".")
@@ -300,11 +332,14 @@ def texte_reponse(r: dict) -> str:
         l.append(f"Cours retenu : {nb(r['cours'], 2)} {r.get('devise', '')} "
                  f"({r.get('source_cours') or 'source non précisée'}).")
     else:
-        l.append("Cours de bourse non trouvé : la valorisation est affichée « n.d. ».")
+        l.append("Cours de bourse non trouvé : la valorisation n'est pas présentée.")
     if r.get("controle"):
         l.append(r["controle"])
     if r.get("postes_manquants"):
         l.append("Postes non trouvés dans le PDF : " + ", ".join(r["postes_manquants"]) + ".")
+    if r.get("avertissements"):
+        l.append("")
+        l += [f"⚠ {a}" for a in r["avertissements"]]
     if r.get("puces"):
         l.append("\nPoints clés (rédigés par l'IA, à vérifier) :")
         l += [f"• {p}" for p in r["puces"]]
@@ -314,6 +349,261 @@ def texte_reponse(r: dict) -> str:
 def fin_journal(journal: str, n: int = 12) -> str:
     lignes = [l for l in journal.splitlines() if l.strip()]
     return "\n".join(lignes[-n:]) or "(journal vide)"
+
+# ------------------------------------------------------------------
+# Mémoire de chaque discussion (travaux/memoires/<session>.json)
+# ------------------------------------------------------------------
+CLES_RESUME = ("societe", "periode", "exercice", "unite", "devise", "cours", "source_cours",
+               "banque", "chiffres", "series", "ratios", "ratios_annuels", "puces",
+               "avertissements", "postes_manquants", "controle")
+
+
+def _sans_vides(v):
+    if isinstance(v, dict):
+        v = {k: _sans_vides(x) for k, x in v.items()}
+        return {k: x for k, x in v.items() if x not in (None, "", [], {})}
+    return v
+
+
+def resume_court(r: dict) -> dict:
+    return _sans_vides({k: r.get(k) for k in CLES_RESUME})
+
+
+def lire_memoire(session: str) -> dict:
+    try:
+        m = json.loads((MEMOIRES / f"{session}.json").read_text(encoding="utf-8"))
+        if isinstance(m, dict):
+            m.setdefault("messages", [])
+            m.setdefault("analyses", [])
+            return m
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"messages": [], "analyses": []}
+
+
+def ecrire_memoire(session: str, memoire: dict):
+    memoire["messages"] = memoire.get("messages", [])[-MAX_MESSAGES_MEMOIRE:]
+    memoire["analyses"] = memoire.get("analyses", [])[-MAX_ANALYSES_MEMOIRE:]
+    chemin = MEMOIRES / f"{session}.json"
+    temporaire = chemin.with_suffix(".tmp")
+    try:
+        temporaire.write_text(json.dumps(memoire, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporaire, chemin)
+    except OSError as e:
+        print(f"⚠️  Mémoire non enregistrée ({e})")
+
+
+def memoriser_echange(session: str, memoire: dict, question: str, texte: str):
+    maintenant = time.time()
+    memoire.setdefault("messages", []).extend([
+        {"role": "user", "contenu": (question or "")[:2000], "date": maintenant},
+        {"role": "assistant", "contenu": (texte or "")[:2000], "date": maintenant},
+    ])
+    ecrire_memoire(session, memoire)
+
+
+def document_de_memoire(memoire: dict):
+    for a in reversed(memoire.get("analyses", [])):
+        p = pdf_du_document(a.get("document", ""))
+        if p:
+            return p
+    return None
+
+# ------------------------------------------------------------------
+# Dialogue avec le modèle d'IA
+# ------------------------------------------------------------------
+SYSTEME = (
+    "Tu es Pilou, assistant d'analyse financière. Tu réponds en français, au vouvoiement, "
+    "de façon claire, concise et professionnelle.\n"
+    "Tu disposes d'un outil d'analyse : il lit le rapport annuel PDF d'une société, extrait ses "
+    "états financiers, calcule ses ratios et produit un rapport investisseur d'une page (PNG, PDF "
+    "et tableau Excel) dans un style au choix.\n"
+    "Pour toute question chiffrée, appuie-toi uniquement sur les données des analyses fournies "
+    "ci-dessous. N'invente jamais de chiffre. Si une donnée manque, dis-le simplement. "
+    "Les ratios sont des fractions (0,142 = 14,2 %) ; les montants sont dans l'unité indiquée. "
+    "Tu ne donnes pas de conseil d'investissement personnalisé."
+)
+
+CONSIGNE_DECISION = (
+    "Pour le dernier message de l'utilisateur, choisis une action :\n"
+    "- \"repondre\" : question, explication, comparaison ou commentaire sur les analyses déjà "
+    "faites, ou question générale ;\n"
+    "- \"analyser\" : l'utilisateur demande une nouvelle analyse ou une nouvelle version du rapport "
+    "du document de la discussion (autre style, autre cours de bourse, autre nombre d'actions, "
+    "autre exercice, autre nom de société) ;\n"
+    "- \"clarifier\" : la demande est ambiguë ; pose une seule question précise.\n"
+    "Réponds uniquement avec un objet JSON :\n"
+    '{"action": "repondre", "reponse": "texte pour l\'utilisateur", "parametres": '
+    '{"styles": [], "cours": null, "nb_actions": null, "annee": null, "entreprise": null}}\n'
+    "Pour \"analyser\", « reponse » annonce en une phrase ce que tu vas faire. Ne renseigne un "
+    "paramètre que si l'utilisateur le demande explicitement ; laisse les autres à null."
+)
+
+
+def contexte_memoire(memoire: dict, themes: dict, document: str) -> str:
+    lignes = [f"Styles de rapport disponibles : {', '.join(themes)}."]
+    lignes.append(f"Document de la discussion : {document}." if document
+                  else "Aucun rapport n'a encore été joint à cette discussion.")
+    liste = memoire.get("analyses", [])
+    if not liste:
+        lignes.append("Aucune analyse n'a encore été réalisée dans cette discussion.")
+        return "\n".join(lignes)
+    derniere = liste[-1]
+    lignes.append("Dernière analyse réalisée (données exactes, en JSON) :")
+    lignes.append(json.dumps({"pdf": derniere.get("pdf"), "styles": derniere.get("styles"),
+                              "parametres": derniere.get("parametres"),
+                              **derniere.get("resume", {})}, ensure_ascii=False))
+    for a in liste[:-1]:
+        r = a.get("resume", {})
+        lignes.append(f"Analyse antérieure : {a.get('pdf')} · {r.get('societe')} · "
+                      f"{r.get('periode') or r.get('exercice')} · chiffres "
+                      f"{json.dumps(r.get('chiffres', {}), ensure_ascii=False)}")
+    return "\n".join(lignes)
+
+
+def historique_ia(memoire: dict) -> list:
+    return [{"role": m["role"], "content": m["contenu"][:1500]}
+            for m in memoire.get("messages", [])[-NB_MESSAGES_CONTEXTE:]
+            if m.get("role") in ("user", "assistant") and m.get("contenu")]
+
+
+def appeler_ia(messages: list, modele: str, json_mode=False, num_predict=600) -> str:
+    charge = {"model": modele, "messages": messages, "stream": False, "think": False,
+              "keep_alive": "15m",
+              "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": num_predict}}
+    if json_mode:
+        charge["format"] = "json"
+    rep = requests.post(f"{OLLAMA_HOST}/api/chat", json=charge, timeout=(10, DUREE_IA))
+    if rep.status_code == 400 and "think" in rep.text.lower():
+        charge.pop("think")
+        rep = requests.post(f"{OLLAMA_HOST}/api/chat", json=charge, timeout=(10, DUREE_IA))
+    rep.raise_for_status()
+    texte = rep.json().get("message", {}).get("content", "")
+    return re.sub(r"<think>.*?</think>", "", texte, flags=re.S).strip()
+
+
+def lire_json(texte: str):
+    try:
+        return json.loads(texte)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", texte, re.S)
+        if m:
+            try:
+                return json.loads(m.group(0))
+            except json.JSONDecodeError:
+                pass
+    return None
+
+
+def valider_parametres(p: dict, themes: dict) -> dict:
+    """Paramètres d'analyse demandés par l'utilisateur, vérifiés avant d'être transmis à l'agent."""
+    params = {}
+    styles = [s for s in (p.get("styles") or []) if isinstance(s, str) and s in themes]
+    if styles:
+        params["styles"] = styles
+    for cle, env, conv in (("cours", "COURS", float), ("nb_actions", "NB_ACTIONS", float),
+                           ("annee", "ANNEE", int)):
+        v = p.get(cle)
+        try:
+            v = conv(float(str(v).replace(",", ".").replace(" ", ""))) \
+                if v not in (None, "", "null") else None
+        except ValueError:
+            v = None
+        if v and v > 0 and (cle != "annee" or 1990 <= v <= 2100):
+            params[env] = str(v)
+    e = p.get("entreprise")
+    if isinstance(e, str) and 2 <= len(e.strip()) <= 100:
+        params["ENTREPRISE"] = e.strip()
+    return params
+
+
+def decider(message: str, memoire: dict, themes: dict, ia: str, document: str):
+    """L'IA comprend la demande : (action, texte, paramètres), ou None si elle est indisponible."""
+    messages = [{"role": "system",
+                 "content": f"{SYSTEME}\n\n{contexte_memoire(memoire, themes, document)}\n\n"
+                            f"{CONSIGNE_DECISION}"}]
+    messages += historique_ia(memoire)
+    messages.append({"role": "user", "content": message})
+    try:
+        brut = appeler_ia(messages, ia, json_mode=True, num_predict=700)
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"⚠️  IA indisponible pour le dialogue ({e})")
+        return None
+    d = lire_json(brut)
+    if not isinstance(d, dict):
+        return ("repondre", brut.strip(), {}) if brut.strip() else None
+    action = d.get("action") if d.get("action") in ("repondre", "analyser", "clarifier") else "repondre"
+    texte = str(d.get("reponse") or "").strip()
+    params = valider_parametres(d.get("parametres") if isinstance(d.get("parametres"), dict)
+                                else {}, themes)
+    if not texte:
+        texte = "Je relance l'analyse." if action == "analyser" else ""
+    return (action, texte, params) if texte else None
+
+
+def commenter(question: str, memoire: dict, themes: dict, ia: str) -> str:
+    """Réponse de l'IA à la demande qui accompagnait le PDF, d'après l'analyse obtenue."""
+    messages = [
+        {"role": "system", "content": f"{SYSTEME}\n\n{contexte_memoire(memoire, themes, 'rapport analysé')}"},
+        {"role": "user", "content": (
+            f"Je viens de joindre le rapport avec cette demande : « {question} ». Réponds à ma "
+            "demande en t'appuyant uniquement sur l'analyse qui vient d'être réalisée, en 2 à 5 "
+            "phrases. Si ma demande se limite à analyser le rapport, donne une synthèse en deux "
+            "phrases.")},
+    ]
+    try:
+        return appeler_ia(messages, ia, num_predict=400)
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"⚠️  IA indisponible pour le commentaire ({e})")
+        return ""
+
+# ------------------------------------------------------------------
+# Analyse d'un PDF (agent.py), mémorisée dans la discussion
+# ------------------------------------------------------------------
+async def analyser(session, memoire, themes, question, travail, dossier, pdf, styles, ia,
+                   couleurs, params, suivi, annonce="", commentaire=False):
+    dernier_pdf[session] = pdf
+    meta = {"modele_ia": ia, "styles": styles, "document_nom": pdf.name}
+    env_sup = {k: v for k, v in params.items() if k != "styles"}
+    suivi.analyse()
+    if analyses.locked():
+        suivi.fixer("En attente de la fin d'une autre analyse", 0)
+    async with analyses:
+        suivi.fixer("Démarrage de l'analyse", 2)
+        print(f"→ Analyse {travail} : {pdf.name} · {ia} · {', '.join(styles)} · {env_sup or ''}")
+        debut = time.monotonic()
+        code, journal = await lancer_agent(pdf, styles, ia, dossier, suivi, couleurs, env_sup)
+        meta["duree"] = round(time.monotonic() - debut)
+
+    question = question or f"[Rapport joint : {pdf.name}]"
+    fichiers, erreur = [], True
+    if code is None:
+        texte = (f"L'analyse a dépassé {DUREE_MAX // 60} minutes et a été arrêtée. Le PDF est "
+                 "peut-être très long ou scanné : régénérez avec un modèle d'IA plus léger, ou "
+                 "augmentez DUREE_MAX_S sur le serveur.")
+    else:
+        resume = lire_resume(dossier)
+        fichiers = lister_fichiers(travail, dossier, resume)
+        if resume and resume.get("erreur"):
+            texte = resume["erreur"]
+        elif code != 0 or not resume or not any(f["type"] in ("image", "pdf") for f in fichiers):
+            texte = ("L'analyse n'a pas abouti. Dernières lignes du journal de l'agent :\n\n"
+                     + fin_journal(journal))
+        else:
+            erreur = False
+            memoire.setdefault("analyses", []).append({
+                "document": travail, "pdf": pdf.name, "date": time.time(), "styles": styles,
+                "parametres": env_sup, "resume": resume_court(resume)})
+            texte = texte_reponse(resume)
+            if commentaire and not question.startswith("[Rapport joint"):
+                suivi.fixer("Réponse à votre demande", 99)
+                com = await asyncio.to_thread(commenter, question, memoire, themes, ia)
+                if com:
+                    texte = f"{com}\n\n{texte}"
+            if annonce:
+                texte = f"{annonce}\n\n{texte}"
+    memoriser_echange(session, memoire, question, texte)
+    return reponse(texte, fichiers, erreur=erreur, document=travail, meta=meta)
 
 # ------------------------------------------------------------------
 # Routes
@@ -339,70 +629,90 @@ def progression(session: str):
 @app.post("/chat")
 async def chat(message: str = Form(""), modele: str = Form(""), modele_ia: str = Form(""),
                session: str = Form(""), relancer: str = Form("0"), document: str = Form(""),
-               file: UploadFile | None = File(None)):
+               couleurs: str = Form(""), file: UploadFile | None = File(None)):
     nettoyer_anciens()
     themes = charger_themes()
     if not themes:
         return reponse("Aucun style de rapport n'est disponible dans R_model.py. "
                        "Vérifiez ce fichier sur le serveur.", erreur=True)
 
-    # Modèle d'IA : doit être installé dans Ollama (si Ollama répond)
+    # Modèle d'IA de la discussion : doit être installé dans Ollama (si Ollama répond)
     installes = [m["nom"] for m in await asyncio.to_thread(modeles_ia)]
     ia = modele_ia.strip() or modele_ia_par_defaut(installes)
     if not re.fullmatch(r"[\w.:\-/]{1,100}", ia) or (installes and ia not in installes):
         return reponse(f"Le modèle d'IA « {ia} » n'est pas installé dans Ollama.", erreur=True)
 
     session = nettoyer_session(session)
-    travail = uuid.uuid4().hex
-    dossier = TRAVAUX / travail
+    memoire = lire_memoire(session)
+    message = message.strip()
+    styles_ui = choix_interface(modele, themes)
     cites = modeles_cites(message, themes)
+    avec_pdf = file is not None and bool(file.filename)
 
-    if file is not None and file.filename:
-        try:
-            pdf = await enregistrer_pdf(file, dossier / "entree")
-        except ValueError as e:
-            shutil.rmtree(dossier, ignore_errors=True)
-            return reponse(str(e), erreur=True)
-    else:
-        veut_relancer = relancer == "1" or cites or RELANCE.search(normaliser(message))
-        if not veut_relancer:
-            return reponse(aide(themes))
-        source = pdf_du_document(document) or dernier_pdf.get(session)
-        if not source or not source.exists():
-            return reponse(f"Le document précédent n'est plus disponible (conservation "
-                           f"{int(CONSERVATION_H)} h). Joignez de nouveau le PDF.", erreur=True)
-        pdf = copier_pdf(source, dossier / "entree")
-    dernier_pdf[session] = pdf
-    choisis = cites or choix_interface(modele, themes)
-    meta = {"modele_ia": ia, "styles": choisis, "document_nom": pdf.name}
-
-    suivi = Suivi()
+    suivi = Suivi("analyse" if avec_pdf or relancer == "1" else "reflexion")
     progressions[session] = suivi
     try:
-        if un_a_la_fois.locked():
-            suivi.fixer("En attente de la fin d'une autre analyse", 0)
-        async with un_a_la_fois:
-            suivi.fixer("Démarrage de l'analyse", 2)
-            print(f"→ Analyse {travail} : {pdf.name} · {ia} · {', '.join(choisis)}")
-            debut = time.monotonic()
-            code, journal = await lancer_agent(pdf, choisis, ia, dossier, suivi)
-            meta["duree"] = round(time.monotonic() - debut)
+        # 1. Nouveau rapport joint : analyse, puis réponse de l'IA à la demande éventuelle
+        if avec_pdf:
+            travail = uuid.uuid4().hex
+            dossier = TRAVAUX / travail
+            try:
+                pdf = await enregistrer_pdf(file, dossier / "entree")
+            except ValueError as e:
+                shutil.rmtree(dossier, ignore_errors=True)
+                return reponse(str(e), erreur=True)
+            return await analyser(session, memoire, themes, message, travail, dossier, pdf,
+                                  cites or styles_ui, ia, couleurs, {}, suivi,
+                                  commentaire=bool(message))
+
+        source = pdf_du_document(document) or document_de_memoire(memoire) or dernier_pdf.get(session)
+        if source is not None and not source.exists():
+            source = None
+
+        # 2. « Régénérer » : relance directe avec les réglages de la discussion
+        if relancer == "1":
+            if not source:
+                return reponse(f"Le document de cette discussion n'est plus disponible "
+                               f"(conservation {int(CONSERVATION_H)} h). Joignez de nouveau le PDF.",
+                               erreur=True)
+            travail = uuid.uuid4().hex
+            dossier = TRAVAUX / travail
+            pdf = copier_pdf(source, dossier / "entree")
+            return await analyser(session, memoire, themes, message, travail, dossier, pdf,
+                                  cites or styles_ui, ia, couleurs, {}, suivi)
+
+        if not message:
+            return reponse(aide(themes))
+
+        # 3. Message : l'IA comprend la demande à l'aide de la mémoire de la discussion
+        decision = await asyncio.to_thread(decider, message, memoire, themes, ia,
+                                           source.name if source else "")
+        if decision is None:                         # IA indisponible : mots-clés
+            if source and (cites or RELANCE.search(normaliser(message))):
+                decision = ("analyser", "", {})
+            else:
+                texte = aide(themes)
+                memoriser_echange(session, memoire, message, texte)
+                return reponse(texte, meta={"modele_ia": ia})
+        action, texte, params = decision
+
+        if action == "analyser":
+            if not source:
+                texte = ("Pour lancer une analyse, joignez d'abord le rapport annuel de la société "
+                         "au format PDF.")
+                memoriser_echange(session, memoire, message, texte)
+                return reponse(texte, meta={"modele_ia": ia})
+            travail = uuid.uuid4().hex
+            dossier = TRAVAUX / travail
+            pdf = copier_pdf(source, dossier / "entree")
+            styles_demandes = params.get("styles") or cites or styles_ui
+            return await analyser(session, memoire, themes, message, travail, dossier, pdf,
+                                  styles_demandes, ia, couleurs, params, suivi, annonce=texte)
+
+        memoriser_echange(session, memoire, message, texte)
+        return reponse(texte, meta={"modele_ia": ia})
     finally:
         progressions.pop(session, None)
-
-    if code is None:
-        return reponse(f"L'analyse a dépassé {DUREE_MAX // 60} minutes et a été arrêtée. "
-                       "Le PDF est peut-être très long ou scanné : régénérez avec un modèle "
-                       "d'IA plus léger, ou augmentez DUREE_MAX_S sur le serveur.",
-                       erreur=True, document=travail, meta=meta)
-    resume = lire_resume(dossier)
-    fichiers = lister_fichiers(travail, dossier, resume)
-    if resume and resume.get("erreur"):
-        return reponse(resume["erreur"], fichiers, erreur=True, document=travail, meta=meta)
-    if code != 0 or not resume or not any(f["type"] in ("image", "pdf") for f in fichiers):
-        return reponse("L'analyse n'a pas abouti. Dernières lignes du journal de l'agent :\n\n"
-                       + fin_journal(journal), fichiers, erreur=True, document=travail, meta=meta)
-    return reponse(texte_reponse(resume), fichiers, document=travail, meta=meta)
 
 
 @app.get("/files/{travail}/{nom}")

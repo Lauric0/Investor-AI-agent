@@ -4,26 +4,31 @@ R_model.py : modèles graphiques du rapport investisseur one-pager
 typographie, thèmes, pictogrammes et mise en page A4. Les données et les
 ratios sont fournis par l'appelant (agent.py).
 
+Règles de mise en page :
+- une information indisponible n'apparaît jamais (aucun « n.d. ») : tuile, chiffre clé,
+  famille de ratios ou graphique sans donnée sont retirés et la page se réorganise ;
+- chaque texte est mesuré : s'il ne tient pas dans sa place, il est réduit puis abrégé « … » ;
+- la page est calculée en pouces, bloc par bloc, avec un intervalle régulier entre les blocs :
+  rien ne déborde ni ne chevauche un autre élément ;
+- un bloc qui échoue est omis (message dans le journal), le reste du rapport est produit.
+
 Utilisation depuis un autre script :
     import R_model
-    R_model.lister_modeles()                       # ['aurore', 'nuit', 'editorial']
-    R_model.generer_rapport("nuit", data, ratios, societe="…", unite="M€",
-                            devise="€", cours=48.2, pied="…", puces=[…],
+    R_model.generer_rapport("nuit", data, ratios, societe="…", unite="M€", devise="€",
+                            cours=48.2, pied="…", puces=[…], periode="3e trimestre 2026",
+                            libelle_ca="Produit net bancaire",
                             fichier_png="rapport.png", fichier_pdf="rapport.pdf")
 
 Lancé seul, il génère les modèles sur des données d'exemple :
     python R_model.py               # les trois modèles
     python R_model.py nuit          # un seul modèle
 
-Ajouter un modèle : copier un thème dans THEMES et changer ses couleurs.
-Styles combinables : panneau = plein | clair | sombre ; tuile = pastel | sombre | contour ;
-entete = bandeau | editorial.
-
 Dépendances : pip install pandas numpy "matplotlib>=3.6"
 Police conseillée (graisse Light) : Montserrat ou Poppins (Google Fonts)
 """
 import sys
 import textwrap
+
 
 import matplotlib
 matplotlib.use("Agg")                      # fichiers uniquement, pas d'écran nécessaire
@@ -57,6 +62,7 @@ jr  = lambda v: f"{v:.0f} j"
 
 def nb(v, dec=0):
     """Nombre au format français : 1 180,5"""
+
     return f"{v:,.{dec}f}".replace(",", " ").replace(".", ",")
 
 # ------------------------------------------------------------------
@@ -89,6 +95,7 @@ THEMES = {
     ),
     "editorial": dict(
         description="Magazine crème, jauges et blocs",
+
         fond="#f6f1e9", carte="#ffffff", texte="#1f2a36", doux="#7d7a73", grille="#e6dfd3",
         vert="#2a9d8f", rouge="#d1495b", neutre="#a39e93",
         couleurs=["#2a9d8f", "#264653", "#b5838d", "#e09f3e", "#c8553d"],
@@ -121,7 +128,21 @@ SECTIONS = [
 ]
 
 KPIS_ENTETE = [("Chiffre d'affaires", "ca"), ("Résultat net", "resultat_net"),
+
                ("Free cash-flow", "fcf"), ("Dividendes versés", "dividendes")]
+
+# ------------------------------------------------------------------
+# 4 bis. Gabarit de page (hauteurs en pouces)
+# ------------------------------------------------------------------
+FIG_L, FIG_H = 8.27, 11.69                 # A4
+MARGE_HAUT, MARGE_BAS = 0.975, 0.015       # fractions de la hauteur de page
+H_ENTETE = 1.30
+H_SECTION, H_SECTION_MIN = 0.82, 0.70
+H_GRAPHES, H_GRAPHES_MIN, H_GRAPHES_MAX = 2.0, 1.6, 4.2
+ECART = 0.18                               # intervalle entre deux blocs
+ESPACE_TUILES = 0.016                      # entre deux tuiles (fraction de la largeur)
+CAR_POINTS, CAR_PIED = 125, 165            # caractères par ligne (points clés, pied)
+MAX_LIGNES_POINTS, MAX_LIGNES_PIED = 7, 9
 
 # ------------------------------------------------------------------
 # 5. Outils de dessin
@@ -134,10 +155,46 @@ def assombrir(c, f=0.35):
     return tuple(x * (1 - f) for x in to_rgb(c))
 
 
+def _securise(nom, fonction, *args, **kwargs):
+    """Dessine un bloc ; en cas d'erreur, le bloc est omis et le reste du rapport est produit."""
+    try:
+        return fonction(*args, **kwargs)
+    except Exception as e:                                   # noqa: BLE001
+        print(f"⚠️  Bloc « {nom} » non dessiné : {e}", file=sys.stderr)
+
+        return None
+
+
+def _largeur(ax, texte, taille, **kw):
+    """Largeur réelle d'un texte, en unités de l'axe (police et graisse comprises)."""
+    t = ax.text(0, 0, texte, fontsize=taille, **kw)
+    bb = t.get_window_extent(renderer=ax.figure.canvas.get_renderer())
+    t.remove()
+    (x0, _), (x1, _) = ax.transData.inverted().transform([(bb.x0, bb.y0), (bb.x1, bb.y1)])
+    return abs(x1 - x0)
+
+
+def texte_ajuste(ax, x, y, texte, largeur, taille, taille_min=6.0, **kw):
+    """Écrit « texte » sans dépasser « largeur » (unités de l'axe) : la taille est réduite
+    jusqu'à « taille_min », puis le texte est abrégé avec « … » si nécessaire."""
+    texte = str(texte)
+    if not texte or largeur <= 0:
+        return None
+    t = taille
+    while t > taille_min and _largeur(ax, texte, t, **kw) > largeur:
+        t = max(taille_min, t - 0.5)
+    if _largeur(ax, texte, t, **kw) > largeur:
+        while len(texte) > 1 and _largeur(ax, texte + "…", t, **kw) > largeur:
+            texte = texte[:-1]
+        texte = texte.rstrip() + "…"
+    return ax.text(x, y, texte, fontsize=t, **kw)
+
+
 def boite(ax, x, y, w, h, fc, r=0.10, alpha=1.0, z=1):
     """Rectangle arrondi au rayon constant r (pouces), quelle que soit l'échelle de l'axe."""
     fig = ax.figure
     bb = ax.get_position()
+
     x0, x1 = ax.get_xlim(); y0, y1 = ax.get_ylim()
     ux = abs(x1 - x0) / (bb.width * fig.get_figwidth())
     uy = abs(y1 - y0) / (bb.height * fig.get_figheight())
@@ -170,6 +227,7 @@ def icone(ax, forme, couleur, disque="white", alpha=0.28, motif="white"):
         ax.add_patch(Polygon([(-0.5, 0.45), (0, 0.65), (0.5, 0.45), (0.45, -0.1),
                               (0, -0.65), (-0.45, -0.1)], fc=B, ec="none"))
         ax.plot([-0.22, -0.05, 0.25], [0.02, -0.18, 0.25], color=couleur,
+
                 lw=1.8, solid_capstyle="round", solid_joinstyle="round")
     elif forme == "engrenage":
         pts = []
@@ -202,14 +260,12 @@ def sparkline(ax, serie, couleur):
     ax.set_xlim(x[0] - 0.1, x[-1] + 0.1)
 
 # ------------------------------------------------------------------
+
 # 6. Blocs de la page
 # ------------------------------------------------------------------
-def _taille_titre(nom, base, max_car):
-    return base if len(nom) <= max_car else max(11, base * max_car / len(nom))
-
-
-def _texte_cours(ctx):
-    return f"{nb(ctx['cours'], 2)} {ctx['devise']}" if ctx["cours"] else "—"
+def _disponible(serie) -> bool:
+    """Une valeur existe-t-elle pour le dernier exercice ?"""
+    return serie is not None and len(serie) > 0 and pd.notna(serie.iloc[-1])
 
 
 def _evolution(s):
@@ -220,7 +276,7 @@ def _evolution(s):
 
 
 def _delta(col, fmt, sens, v, vp, prec, T, secteur):
-    """Texte et couleur de la pastille d'évolution."""
+    """Texte et couleur de la pastille d'évolution ("" si rien à comparer)."""
     if sens == 0 and col in secteur:
         return f"secteur {fmt(secteur[col])}", T["neutre"]
     if pd.isna(v) or pd.isna(vp):
@@ -238,10 +294,11 @@ def _delta(col, fmt, sens, v, vp, prec, T, secteur):
     return f"{'▲' if q > 0 else '▼'} {txt} vs {prec}", coul
 
 
+
 def _entete_bandeau(fig, cellule, d, T, ctx):
     """En-tête pleine largeur (dégradé ou aplat) : modèles Aurore et Nuit."""
     pos = cellule.get_position(fig)
-    y_bas = pos.y0 - 0.006
+    y_bas = pos.y0 - 0.004
     ax = fig.add_axes([0, y_bas, 1, 1 - y_bas])
     couleurs = list(T["bandeau"]) * (2 if len(T["bandeau"]) == 1 else 1)
     ax.imshow(np.linspace(0, 1, 512)[None, :],
@@ -254,31 +311,40 @@ def _entete_bandeau(fig, cellule, d, T, ctx):
                              ec="none", zorder=1))
 
     tc, an, nom = T["bandeau_texte"], d.index[-1], ctx["societe"]
-    ax.text(0.05, 0.80, nom, fontsize=_taille_titre(nom, 20, 38), color=tc,
-            va="center", zorder=3)
-    ax.text(0.05, 0.64, f"Rapport investisseur  ·  exercice {an}  ·  montants en {ctx['unite']}",
-            fontsize=8.5, color=tc, alpha=0.8, va="center", zorder=3)
+    fin = 0.72 if ctx["cours"] else 0.95
+    texte_ajuste(ax, 0.05, 0.80, nom, fin - 0.05, 20, 11, color=tc, va="center", zorder=3)
+    periode = ctx.get("periode") or f"exercice {an}"
+    texte_ajuste(ax, 0.05, 0.64, f"Rapport investisseur  ·  {periode}  ·  montants en {ctx['unite']}",
+                 fin - 0.05, 8.5, 6.5, color=tc, alpha=0.8, va="center", zorder=3)
 
-    boite(ax, 0.75, 0.58, 0.20, 0.32, fc=T["pastille_cours"], r=0.12, z=2)
-    ax.text(0.85, 0.78, _texte_cours(ctx), fontsize=15, color=T["texte"],
-            ha="center", va="center", zorder=3)
-    ax.text(0.85, 0.65, "Cours de bourse" if ctx["cours"] else "Cours non disponible",
-            fontsize=6.8, color=T["doux"], ha="center", va="center", zorder=3)
+    if ctx["cours"]:                                 # pastille du cours, seulement s'il est connu
+        boite(ax, 0.75, 0.58, 0.20, 0.32, fc=T["pastille_cours"], r=0.12, z=2)
+        texte_ajuste(ax, 0.85, 0.78, f"{nb(ctx['cours'], 2)} {ctx['devise']}", 0.18, 15, 9,
+                     color=T["texte"], ha="center", va="center", zorder=3)
+        ax.text(0.85, 0.65, "Cours de bourse", fontsize=6.8, color=T["doux"],
+                ha="center", va="center", zorder=3)
 
-    for k, (lib, col) in enumerate(KPIS_ENTETE):
-        x = 0.05 + k * 0.23
-        s = d[col] if col in d else pd.Series([np.nan], index=d.index[-1:])
-        v = s.iloc[-1]
-        valeur = f"{nb(v)} {ctx['unite']}" if pd.notna(v) else "n.d."
-        boite(ax, x, 0.10, 0.21, 0.36, fc=T["chip_fc"], alpha=T["chip_alpha"], r=0.10, z=2)
-        ax.text(x + 0.015, 0.37, lib, fontsize=7.2, color=tc, alpha=0.75, va="center", zorder=3)
-        ax.text(x + 0.015, 0.21, valeur, fontsize=13 if len(valeur) <= 12 else 10,
-                color=tc, va="center", zorder=3)
+    kpis = [(ctx.get("libelle_ca", lib) if col == "ca" else lib, col)
+            for lib, col in KPIS_ENTETE if col in d and _disponible(d[col])]
+
+    if not kpis:
+        return
+    gap = 0.025
+    w = (0.90 - gap * (len(kpis) - 1)) / len(kpis)
+    for k, (lib, col) in enumerate(kpis):
+        x, s = 0.05 + k * (w + gap), d[col]
+        boite(ax, x, 0.10, w, 0.36, fc=T["chip_fc"], alpha=T["chip_alpha"], r=0.10, z=2)
         g = _evolution(s)
+        largeur_g = 0.0
         if g is not None:
-            ax.text(x + 0.195, 0.37, f"{'▲' if g >= 0 else '▼'} {fr(f'{g*100:+.1f} %')}",
-                    fontsize=7, color=T["vert"] if g >= 0 else T["rouge"],
-                    ha="right", va="center", zorder=3)
+            txt_g = f"{'▲' if g >= 0 else '▼'} {fr(f'{g*100:+.1f} %')}"
+            ax.text(x + w - 0.015, 0.37, txt_g, fontsize=7,
+                    color=T["vert"] if g >= 0 else T["rouge"], ha="right", va="center", zorder=3)
+            largeur_g = _largeur(ax, txt_g, 7) + 0.012
+        texte_ajuste(ax, x + 0.015, 0.37, lib, w - 0.03 - largeur_g, 7.2, 5.5,
+                     color=tc, alpha=0.75, va="center", zorder=3)
+        texte_ajuste(ax, x + 0.015, 0.21, f"{nb(s.iloc[-1])} {ctx['unite']}", w - 0.03, 13, 8,
+                     color=tc, va="center", zorder=3)
 
 
 def _entete_editorial(fig, cellule, d, r, T, ctx):
@@ -286,40 +352,47 @@ def _entete_editorial(fig, cellule, d, r, T, ctx):
     ax = fig.add_subplot(cellule)
     ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
     an, acc, nom = d.index[-1], T["couleurs"][-1], ctx["societe"]
-    ax.text(0, 0.90, f"RAPPORT INVESTISSEUR  ·  EXERCICE {an}", fontsize=7.5,
-            color=acc, va="center")
-    ax.text(0, 0.62, nom, fontsize=_taille_titre(nom, 22, 20), color=T["texte"], va="center")
-    ax.add_patch(Rectangle((0, 0.36), 0.06, 0.035, fc=acc, ec="none"))
-    ax.text(0, 0.20, f"Montants en {ctx['unite']} · fin d'exercice", fontsize=7.5,
-            color=T["doux"], va="center")
+    jauges = [(col, lib) for col, lib in [("roe", "ROE"), ("marge_ebitda", "Marge EBITDA"),
+                                          ("autonomie", "Autonomie fin.")]
+              if col in r and _disponible(r[col])]
+    fin = 0.40 if jauges else (0.78 if ctx["cours"] else 0.98)
+    periode = (ctx.get("periode") or f"exercice {an}").upper()
+    texte_ajuste(ax, 0, 0.90, f"RAPPORT INVESTISSEUR  ·  {periode}", fin, 7.5, 6,
+                 color=acc, va="center")
 
-    for j, (col, lib) in enumerate([("roe", "ROE"), ("marge_ebitda", "Marge EBITDA"),
-                                    ("autonomie", "Autonomie fin.")]):
+    texte_ajuste(ax, 0, 0.62, nom, fin, 22, 11, color=T["texte"], va="center")
+    ax.add_patch(Rectangle((0, 0.36), 0.06, 0.035, fc=acc, ec="none"))
+    texte_ajuste(ax, 0, 0.20, f"Montants en {ctx['unite']} · fin d'exercice", fin, 7.5, 6,
+                 color=T["doux"], va="center")
+
+    for j, (col, lib) in enumerate(jauges):
         x, c = 0.42 + j * 0.125, T["couleurs"][j % len(T["couleurs"])]
-        v = r[col].iloc[-1] if col in r else np.nan
-        part = min(max(float(v), 0.0), 1.0) if pd.notna(v) else 0.0
+        v = float(r[col].iloc[-1])
+        part = min(max(v, 0.0), 1.0)
         axj = ax.inset_axes([x, 0.28, 0.11, 0.68])
         axj.pie([part, 1 - part], colors=[c, eclaircir(c, 0.82)], startangle=90,
                 counterclock=False, wedgeprops=dict(width=0.24, edgecolor="none"))
-        axj.text(0, 0, pct(v) if pd.notna(v) else "n.d.", ha="center", va="center",
-                 fontsize=9, color=T["texte"])
-        ax.text(x + 0.055, 0.12, lib, ha="center", va="center", fontsize=7, color=T["doux"])
+        axj.text(0, 0, pct(v), ha="center", va="center", fontsize=9, color=T["texte"])
+        texte_ajuste(ax, x + 0.055, 0.12, lib, 0.115, 7, 5.5, ha="center", va="center",
+                     color=T["doux"])
 
-    ax.text(1, 0.66, _texte_cours(ctx), fontsize=20, color=T["texte"], ha="right", va="center")
-    ax.text(1, 0.42, "Cours de bourse" if ctx["cours"] else "Cours non disponible",
-            fontsize=7.5, color=T["doux"], ha="right", va="center")
+    if ctx["cours"]:
+        texte_ajuste(ax, 1, 0.66, f"{nb(ctx['cours'], 2)} {ctx['devise']}", 0.19, 20, 10,
+                     color=T["texte"], ha="right", va="center")
+        ax.text(1, 0.42, "Cours de bourse", fontsize=7.5, color=T["doux"], ha="right", va="center")
     ax.plot([0, 1], [0, 0], color=T["grille"], lw=1, clip_on=False)
 
 
 def _section(ax, k, titre, forme, desc, items, r, T, ctx):
+    """Une famille de ratios : panneau-titre + tuiles (uniquement les ratios disponibles)."""
     ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
     c = T["couleurs"][k % len(T["couleurs"])]
     an = r.index[-1]
     prec = r.index[-2] if len(r.index) > 1 else None
 
-    # Panneau-titre selon le style du thème
     style = T.get("panneau", "plein")
     if style == "plein":
+
         fc_p, c_titre, c_desc, disque, a_d, motif = c, "white", "white", "white", 0.28, "white"
     elif style == "clair":
         fc_p, c_titre, c_desc, disque, a_d, motif = (eclaircir(c, 0.80), assombrir(c),
@@ -329,17 +402,17 @@ def _section(ax, k, titre, forme, desc, items, r, T, ctx):
     LP = 0.205
     boite(ax, 0, 0, LP, 1, fc=fc_p, r=0.12)
     icone(ax.inset_axes([0.008, 0.56, 0.05, 0.38]), forme, c, disque, a_d, motif)
-    ax.text(0.064, 0.75, titre, fontsize=10, color=c_titre, va="center")
-    ax.text(0.012, 0.44, desc, fontsize=6.8, color=c_desc, va="top", linespacing=1.35)
+    texte_ajuste(ax, 0.064, 0.75, titre, LP - 0.074, 10, 7.5, color=c_titre, va="center")
+    texte_ajuste(ax, 0.012, 0.44, desc, LP - 0.024, 6.8, 5.5, color=c_desc, va="top",
+                 linespacing=1.35)
 
-    # Tuiles
     n = len(items)
-    x0, gap = LP + 0.012, 0.010
-    tw = (1 - x0 - gap * (n - 1)) / n
+    x0 = LP + ESPACE_TUILES
+    tw = (1 - x0 - ESPACE_TUILES * (n - 1)) / n
     tuile = T.get("tuile", "pastel")
     for i, (col, lib, fmt, sens) in enumerate(items):
-        x = x0 + i * (tw + gap)
-        serie = r[col] if col in r else pd.Series(dtype=float)
+        x = x0 + i * (tw + ESPACE_TUILES)
+        serie = r[col]
         v = serie.get(an, np.nan)
         vp = serie.get(prec, np.nan) if prec is not None else np.nan
         dx = 0.012
@@ -349,51 +422,62 @@ def _section(ax, k, titre, forme, desc, items, r, T, ctx):
             boite(ax, x, 0, tw, 1, fc=T["carte"], r=0.12); pill = T["fond"]
             ax.plot(x + 0.013, 0.80, "o", ms=3.5, color=c)
             dx = 0.022
-        else:  # contour : carte blanche + trait de couleur
+        else:
             boite(ax, x, 0, tw, 1, fc=T["carte"], r=0.12); pill = eclaircir(c, 0.88)
             ax.add_patch(Rectangle((x + 0.012, 0.90), 0.035, 0.035, fc=c, ec="none"))
-        ax.text(x + dx, 0.78, lib, fontsize=7, color=T["doux"], va="center")
-        ax.text(x + 0.012, 0.50, fmt(v) if pd.notna(v) else "n.d.", fontsize=12.5,
-                color=T["texte"] if pd.notna(v) else T["neutre"], va="center")
-        sparkline(ax.inset_axes([x + tw * 0.64, 0.34, tw * 0.30, 0.32]), serie, c)
+
+        texte_ajuste(ax, x + dx, 0.78, lib, tw - dx - 0.012, 7, 5.5, color=T["doux"], va="center")
+        # la valeur s'arrête avant la mini-courbe (qui commence à 64 % de la tuile)
+        texte_ajuste(ax, x + 0.012, 0.50, fmt(v), tw * 0.62 - 0.02, 12.5, 7,
+                     color=T["texte"], va="center")
+        _securise("mini-courbe", sparkline,
+                  ax.inset_axes([x + tw * 0.64, 0.34, tw * 0.30, 0.32]), serie, c)
         txt, coul = _delta(col, fmt, sens, v, vp, prec, T, ctx["secteur"])
         if txt:
-            ax.text(x + 0.012, 0.17, txt, fontsize=6.5, color=coul, va="center",
-                    bbox=dict(boxstyle="round,pad=0.35,rounding_size=0.7", fc=pill, ec="none"))
+            texte_ajuste(ax, x + 0.012, 0.17, txt, tw - 0.034, 6.5, 5, color=coul, va="center",
+                         bbox=dict(boxstyle="round,pad=0.35,rounding_size=0.7", fc=pill, ec="none"))
 
 
-def _graphiques(fig, gs, ligne, d, r, T, unite):
-    def styliser(ax, titre):
-        ax.set_facecolor("none")
-        ax.set_title(titre, fontsize=9.5, color=T["texte"], loc="left", pad=12)
-        for s in ("top", "right", "left"):
-            ax.spines[s].set_visible(False)
-        ax.spines["bottom"].set_color(T["grille"])
-        ax.grid(axis="y", color=T["grille"], lw=0.7)
-        ax.set_axisbelow(True)
-        ax.tick_params(colors=T["doux"], labelsize=7.5, length=0)
+def _styliser(ax, T):
+    ax.set_facecolor("none")
+    for s in ("top", "right", "left"):
+        ax.spines[s].set_visible(False)
+    ax.spines["bottom"].set_color(T["grille"])
+    ax.grid(axis="y", color=T["grille"], lw=0.7)
+    ax.set_axisbelow(True)
+    ax.tick_params(colors=T["doux"], labelsize=7.5, length=0)
 
-    # Chiffre d'affaires et résultat net
-    x = np.arange(len(d))
-    ax1 = fig.add_subplot(gs[ligne, 0])
-    ca, rn = d["ca"], d["resultat_net"]
-    b1 = ax1.bar(x - 0.2, ca.fillna(0), 0.38, color=T["barres"][0], label="Chiffre d'affaires")
-    b2 = ax1.bar(x + 0.2, rn.fillna(0), 0.38, color=T["barres"][1], label="Résultat net")
-    for b, s in ((b1, ca), (b2, rn)):
-        ax1.bar_label(b, labels=[nb(v) if pd.notna(v) else "" for v in s],
-                      fontsize=6, color=T["doux"], padding=2)
-    ax1.set_xticks(x, [str(a) for a in d.index])
-    vals = pd.concat([ca, rn]).dropna()
-    haut = max(vals.max(), 0) if len(vals) else 0
-    bas = min(vals.min(), 0) if len(vals) else 0
-    ax1.set_ylim(bas * 1.25, (haut or 1) * 1.25)
-    ax1.yaxis.set_major_formatter(lambda v, _: nb(v))
-    styliser(ax1, f"Chiffre d'affaires et résultat net ({unite})")
-    ax1.legend(fontsize=7, frameon=False, loc="upper left", ncol=2, labelcolor=T["texte"])
 
-    # Évolution des marges, étiquettes en bout de courbe
-    ax2 = fig.add_subplot(gs[ligne, 1])
-    cols, vus = T["couleurs"], []
+def _graphique_ca(ax, d, T, unite, libelle_ca):
+    """Barres chiffre d'affaires (ou PNB) et résultat net, années disponibles uniquement."""
+    donnees = d[["ca", "resultat_net"]].dropna(how="all")
+    x = np.arange(len(donnees))
+    series = [(donnees[c], lib, coul) for c, lib, coul in
+              (("ca", libelle_ca, T["barres"][0]), ("resultat_net", "Résultat net", T["barres"][1]))
+              if donnees[c].notna().any()]
+    decalages = [-0.2, 0.2] if len(series) == 2 else [0]
+    largeur = 0.38 if len(series) == 2 else 0.5
+    taille = 6 if len(x) <= 5 else 5
+
+    for (s, lib, coul), dx in zip(series, decalages):
+        b = ax.bar(x + dx, s.fillna(0), largeur, color=coul, label=lib)
+        ax.bar_label(b, labels=[nb(v) if pd.notna(v) else "" for v in s],
+                     fontsize=taille, color=T["doux"], padding=2)
+    vals = pd.concat([s for s, _, _ in series]).dropna()
+    haut, bas = max(vals.max(), 0), min(vals.min(), 0)
+    ax.set_ylim(bas * 1.3, (haut or 1) * 1.38)
+    ax.set_xlim(-0.6, len(x) - 0.4)
+    ax.yaxis.set_major_formatter(lambda v, _: nb(v))
+    ax.set_xticks(x, [str(a) for a in donnees.index])
+    ax.legend(fontsize=7, frameon=False, loc="upper left", ncol=2, labelcolor=T["texte"])
+    _styliser(ax, T)
+    return (f"{libelle_ca} et résultat net ({unite})" if len(series) == 2
+            else f"{series[0][1]} ({unite})")
+
+
+def _graphique_marges(ax, r, T):
+    """Courbes des marges disponibles, étiquettes en bout de courbe sans chevauchement."""
+    cols, vus, annees, etiquettes = T["couleurs"], [], set(), []
     for col, lib, c in [("marge_brute", "Brute", cols[2 % len(cols)]),
                         ("marge_ebitda", "EBITDA", cols[0]),
                         ("marge_nette", "Nette", cols[-1])]:
@@ -402,55 +486,111 @@ def _graphiques(fig, gs, ligne, d, r, T, unite):
         y = (r[col] * 100).dropna()
         if y.empty:
             continue
-        ax2.fill_between(y.index, y, 0, color=c, alpha=0.08, lw=0)
-        ax2.plot(y.index, y, color=c, lw=2, marker="o", ms=4, mfc=T["carte"], mew=1.5)
-        ax2.text(y.index[-1] + 0.2, y.iloc[-1], f"{lib}\n{pct(y.iloc[-1] / 100)}",
-                 fontsize=7, color=c, va="center", linespacing=1.2)
+        ax.fill_between(y.index, y, 0, color=c, alpha=0.08, lw=0)
+        ax.plot(y.index, y, color=c, lw=2, marker="o", ms=4, mfc=T["carte"], mew=1.5)
+        etiquettes.append([y.index[-1] + 0.2, float(y.iloc[-1]), f"{lib}\n{pct(y.iloc[-1] / 100)}", c])
         vus += list(y)
-    ax2.set_xticks(list(d.index))
-    ax2.set_xlim(d.index[0] - 0.3, d.index[-1] + 1.2)
-    if vus:
-        ax2.set_ylim(min(min(vus) * 1.15, 0), max(max(vus) * 1.2, 1))
-    else:
-        ax2.text(0.5, 0.5, "Marges non disponibles", transform=ax2.transAxes,
-                 ha="center", va="center", fontsize=8, color=T["neutre"])
-    ax2.yaxis.set_major_formatter(lambda v, _: f"{v:.0f} %")
-    styliser(ax2, "Évolution des marges (%)")
+        annees |= set(y.index)
 
-    # Cartes derrière les graphiques
-    for ax in (ax1, ax2):
-        p = ax.get_position()
-        carte_fig(fig, p.x0 - 0.04, p.y0 - 0.035, p.width + 0.055, p.height + 0.07, fc=T["carte"])
+    annees = sorted(annees)
+    ax.set_xticks(annees)
+    ax.set_xlim(annees[0] - 0.3, annees[-1] + 1.3)
+    ax.set_ylim(min(min(vus) * 1.15, 0), max(max(vus) * 1.25, 1))
+    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0f} %")
+    # écart minimal entre deux étiquettes : deux lignes de texte
+    y0, y1 = ax.get_ylim()
+    h_in = ax.get_position().height * ax.figure.get_figheight()
+    ecart = (y1 - y0) * (7 * 2.6 / 72) / h_in
+    etiquettes.sort(key=lambda e: e[1])
+    for i in range(1, len(etiquettes)):
+        etiquettes[i][1] = max(etiquettes[i][1], etiquettes[i - 1][1] + ecart)
+    for x, yv, txt, c in etiquettes:
+        ax.text(x, yv, txt, fontsize=7, color=c, va="center", linespacing=1.2, clip_on=False)
+    _styliser(ax, T)
+    return "Évolution des marges (%)"
+
+
+def _dessiner_graphique(fig, cellule, genre, data, ratios, T, unite, libelle_ca):
+    """Carte aux dimensions exactes de sa cellule, graphique et titre à l'intérieur."""
+    p = cellule.get_position(fig)
+    carte_fig(fig, p.x0, p.y0, p.width, p.height, fc=T["carte"])
+    g, dr = 0.62 / FIG_L, 0.25 / FIG_L               # marges intérieures (axe des valeurs, droite)
+    h, b = 0.50 / FIG_H, 0.32 / FIG_H                # marges intérieures (titre, années)
+    ax = fig.add_axes([p.x0 + g, p.y0 + b, p.width - g - dr, p.height - b - h])
+    titre = (_graphique_ca(ax, data, T, unite, libelle_ca) if genre == "ca"
+             else _graphique_marges(ax, ratios, T))
+    fig.text(p.x0 + 0.16 / FIG_L, p.y1 - 0.25 / FIG_H, titre, fontsize=9.5,
+             color=T["texte"], va="center")
+
+
+def _lignes_points(puces):
+
+    lignes = []
+    for p in puces:
+        lignes += textwrap.wrap(p, CAR_POINTS, initial_indent="•  ", subsequent_indent="    ")
+    return lignes[:MAX_LIGNES_POINTS]
 
 
 def _points_cles(ax, puces, T):
     ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
     boite(ax, 0, 0, 1, 1, fc=T["carte"], r=0.12)
-    ax.text(0.02, 0.86, "Points clés", fontsize=10, color=T["couleurs"][0], va="center")
-    ax.text(0.135, 0.86, "rédigés par l'IA, à vérifier", fontsize=7, color=T["doux"], va="center")
-    lignes = []
-    for p in puces:
-        lignes += textwrap.wrap(p, 120, initial_indent="•  ", subsequent_indent="    ")
-    y = 0.68
-    for l in lignes[:5]:
-        ax.text(0.02, y, l, fontsize=7.5, color=T["texte"], va="center")
-        y -= 0.14
+    h_in = ax.get_position().height * ax.figure.get_figheight()
+    depuis_haut = lambda pouces: 1 - pouces / h_in
+    ax.text(0.02, depuis_haut(0.20), "Points clés", fontsize=10, color=T["couleurs"][0], va="center")
+    ax.text(0.135, depuis_haut(0.20), "rédigés par l'IA, à vérifier", fontsize=7,
+            color=T["doux"], va="center")
+    for k, ligne in enumerate(_lignes_points(puces)):
+        texte_ajuste(ax, 0.02, depuis_haut(0.44 + k * 0.17), ligne, 0.96, 7.5, 6.5,
+                     color=T["texte"], va="center")
+
+
+def _lignes_pied(texte):
+    return textwrap.wrap(texte, CAR_PIED)[:MAX_LIGNES_PIED] or [""]
 
 
 def _pied(ax, texte, T):
-    ax.axis("off")
-    ax.text(0, 1.0, "\n".join(textwrap.wrap(texte, 150)), fontsize=6.3,
-            color=T["neutre"], va="top", linespacing=1.3)
+    """Pied de page aligné en bas : légende des couleurs, sources juste au-dessus."""
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
+    h_in = ax.get_position().height * ax.figure.get_figheight()
     for xx, txt, c in [(0, "▲▼ vert : amélioration", T["vert"]),
-                       (0.16, "▲▼ rouge : dégradation", T["rouge"]),
-                       (0.32, "● gris : stable ou neutre", T["neutre"])]:
-        ax.text(xx, 0.05, txt, fontsize=6.3, color=c, va="center")
+                       (0.18, "▲▼ rouge : dégradation", T["rouge"]),
+                       (0.36, "● gris : stable ou neutre", T["neutre"])]:
+        ax.text(xx, 0.0, txt, fontsize=6.3, color=c, va="bottom")
+    ax.text(0, 0.20 / h_in, "\n".join(_lignes_pied(texte)), fontsize=6.3,
+
+            color=T["neutre"], va="bottom", linespacing=1.3)
+
+
+def _repartir(blocs):
+    """Ajuste les hauteurs (pouces) pour remplir exactement la page, sans débordement."""
+    disponible = FIG_H * (MARGE_HAUT - MARGE_BAS) - ECART * (len(blocs) - 1)
+    reste = disponible - sum(h for _, h in blocs)
+    noms = [b[0] for b in blocs]
+    if reste > 0:
+        if "graphes" in noms:                       # les graphiques profitent de la place libre
+            i = noms.index("graphes")
+            ajout = min(reste, H_GRAPHES_MAX - blocs[i][1])
+            blocs[i][1] += ajout
+            reste -= ajout
+        blocs[-1][1] += reste                       # le reste au-dessus du pied (aligné en bas)
+    elif reste < 0:                                 # manque de place : on resserre
+        manque = -reste
+        for nom, mini in (("graphes", H_GRAPHES_MIN), ("section", H_SECTION_MIN)):
+            idx = [i for i, n in enumerate(noms) if n == nom]
+            marge = sum(blocs[i][1] - mini for i in idx)
+            if manque <= 0 or marge <= 0:
+                continue
+            part = min(1.0, manque / marge)
+            for i in idx:
+                blocs[i][1] -= (blocs[i][1] - mini) * part
+            manque -= marge * part
 
 # ------------------------------------------------------------------
 # 7. Fonctions publiques
 # ------------------------------------------------------------------
 def lister_modeles() -> list:
     return list(THEMES)
+
 
 
 def choisir_modeles(demande: str = "", interactif=None) -> list:
@@ -483,6 +623,7 @@ def choisir_modeles(demande: str = "", interactif=None) -> list:
         if rep.isdigit() and 1 <= int(rep) <= len(noms) + 1:
             return noms if int(rep) == len(noms) + 1 else [noms[int(rep) - 1]]
         if rep in ("tous", "all"):
+
             return noms
         if rep in THEMES:
             return [rep]
@@ -490,39 +631,82 @@ def choisir_modeles(demande: str = "", interactif=None) -> list:
 
 
 def generer_rapport(nom, data, ratios, *, societe, unite="M€", devise="€", cours=None,
-                    pied="", puces=None, secteur=None,
+                    pied="", puces=None, secteur=None, periode=None,
+                    libelle_ca="Chiffre d'affaires",
                     fichier_png="rapport_investisseur.png",
-                    fichier_pdf="rapport_investisseur.pdf"):
+                    fichier_pdf="rapport_investisseur.pdf", couleurs_marque=None):
     """Dessine le rapport one-pager dans le modèle « nom ».
 
-    data   : DataFrame indexé par année, colonnes ca, resultat_net, fcf, dividendes
-             (montants dans l'unité « unite » ; valeurs manquantes acceptées).
-    ratios : DataFrame indexé par année, colonnes utilisées dans SECTIONS
-             et marge_brute, marge_ebitda (valeurs manquantes affichées « n.d. »).
+    data       : DataFrame indexé par année (ca, resultat_net, fcf, dividendes…).
+    ratios     : DataFrame indexé par année, colonnes utilisées dans SECTIONS et marges.
+    periode    : libellé d'une période intermédiaire (« 3e trimestre 2026 ») ; sinon « exercice N ».
+    libelle_ca : « Chiffre d'affaires », ou « Produit net bancaire » pour une banque.
     """
     if nom not in THEMES:
         raise ValueError(f"modèle inconnu « {nom} » (disponibles : {', '.join(THEMES)})")
     T = THEMES[nom]
+    if nom == "entreprise" and couleurs_marque and theme_entreprise:
+        T = _securise("couleurs entreprise", theme_entreprise, couleurs_marque) or T
     ctx = dict(societe=societe, unite=unite, devise=devise, cours=cours,
-               secteur=secteur or {})
-    puces = puces or []
+               secteur=secteur or {}, periode=periode, libelle_ca=libelle_ca)
+    puces = [p for p in (puces or []) if p]
+    pied = pied or ""
 
-    hauteurs = [1.35] + [1] * len(SECTIONS) + [2.3] + ([1.1] if puces else []) + [0.6]
-    ligne_graph = 1 + len(SECTIONS)
-    fig = plt.figure(figsize=(8.27, 11.69), facecolor=T["fond"])
-    gs = GridSpec(len(hauteurs), 2, figure=fig, height_ratios=hauteurs, hspace=0.32,
-                  wspace=0.28, left=0.05, right=0.95, top=0.97, bottom=0.02)
-
-    if T.get("entete") == "editorial":
-        _entete_editorial(fig, gs[0, :], data, ratios, T, ctx)
-    else:
-        _entete_bandeau(fig, gs[0, :], data, T, ctx)
+    # Contenu disponible : familles (tuiles disponibles seulement) et graphiques avec données
+    sections = []
     for k, (titre, forme, desc, items) in enumerate(SECTIONS):
-        _section(fig.add_subplot(gs[k + 1, :]), k, titre, forme, desc, items, ratios, T, ctx)
-    _graphiques(fig, gs, ligne_graph, data, ratios, T, unite)
+        dispo = [it for it in items if it[0] in ratios and _disponible(ratios[it[0]])]
+        if dispo:
+            sections.append((k, titre, forme, desc, dispo))
+
+    graphes = []
+    if any(c in data and data[c].notna().any() for c in ("ca", "resultat_net")):
+        graphes.append("ca")
+    if any(c in ratios and ratios[c].notna().any()
+           for c in ("marge_brute", "marge_ebitda", "marge_nette")):
+        graphes.append("marges")
+
+    # Gabarit : hauteurs en pouces, séparées par un intervalle régulier
+    blocs = [["entete", H_ENTETE]] + [["section", H_SECTION] for _ in sections]
+    if graphes:
+        blocs.append(["graphes", H_GRAPHES])
     if puces:
-        _points_cles(fig.add_subplot(gs[ligne_graph + 1, :]), puces, T)
-    _pied(fig.add_subplot(gs[len(hauteurs) - 1, :]), pied, T)
+        blocs.append(["points", 0.45 + len(_lignes_points(puces)) * 0.17])
+    blocs.append(["pied", 0.25 + len(_lignes_pied(pied)) * 0.115])
+    _repartir(blocs)
+    rapports = []
+    for i, (_, h) in enumerate(blocs):
+        if i:
+            rapports.append(ECART)
+        rapports.append(max(h, 0.05))
+
+    fig = plt.figure(figsize=(FIG_L, FIG_H), facecolor=T["fond"])
+    gs = GridSpec(len(rapports), 2, figure=fig, height_ratios=rapports, hspace=0, wspace=0.07,
+                  left=0.05, right=0.95, top=MARGE_HAUT, bottom=MARGE_BAS)
+
+    numero_section = 0
+    for i, (bloc, _) in enumerate(blocs):
+        ligne = 2 * i
+        if bloc == "entete":
+            if T.get("entete") == "editorial":
+                _securise("en-tête", _entete_editorial, fig, gs[ligne, :], data, ratios, T, ctx)
+            else:
+
+                _securise("en-tête", _entete_bandeau, fig, gs[ligne, :], data, T, ctx)
+        elif bloc == "section":
+            k, titre, forme, desc, items = sections[numero_section]
+            numero_section += 1
+            _securise(f"famille {titre}", _section, fig.add_subplot(gs[ligne, :]),
+                      k, titre, forme, desc, items, ratios, T, ctx)
+        elif bloc == "graphes":
+            cellules = [gs[ligne, 0], gs[ligne, 1]] if len(graphes) == 2 else [gs[ligne, :]]
+            for genre, cellule in zip(graphes, cellules):
+                _securise(f"graphique {genre}", _dessiner_graphique, fig, cellule, genre,
+                          data, ratios, T, unite, libelle_ca)
+        elif bloc == "points":
+            _securise("points clés", _points_cles, fig.add_subplot(gs[ligne, :]), puces, T)
+        elif bloc == "pied":
+            _securise("pied de page", _pied, fig.add_subplot(gs[ligne, :]), pied, T)
 
     fig.savefig(fichier_pdf, facecolor=T["fond"])
     fig.savefig(fichier_png, dpi=200, facecolor=T["fond"])
@@ -540,6 +724,7 @@ def _demo():
         "ebit":                [105, 120, 140, 154, 170],
         "charges_interets":    [15, 16, 17, 17.7, 17.3],
         "resultat_net":        [62, 71, 84, 92, 103],
+
         "total_actif":         [1180, 1260, 1350, 1438, 1515],
         "capitaux_propres":    [520, 575, 630, 692, 725],
         "actif_courant":       [300, 318, 335, 352, 378],
@@ -572,6 +757,7 @@ def _demo():
     r["dn_ebitda"] = dette_nette / d.ebitda
     r["couv_interets"] = d.ebit / d.charges_interets
     r["autonomie"] = d.capitaux_propres / d.total_actif
+
     r["rotation_actifs"] = d.ca / d.total_actif
     r["dso"] = d.creances_clients / d.ca * 365
     r["dio"] = d.stocks / d.cout_ventes * 365
@@ -582,17 +768,30 @@ def _demo():
     r["rdt_div"] = d.dividendes / capi
     r["fcf_yield"] = d.fcf / capi
 
+    puces = ["Rentabilité en progression régulière, portée par une marge nette en hausse continue sur cinq ans.",
+             "Délai de paiement clients en allongement : à surveiller pour le besoin en fonds de roulement.",
+             "Dividende en croissance et couvert par le free cash-flow, politique de distribution soutenable."]
     modeles = choisir_modeles(",".join(sys.argv[1:]) or "tous", interactif=False)
     for nom in modeles:
         png, pdf = generer_rapport(
             nom, data, r, societe="Société Exemple SA", unite="M€", devise="€",
-            cours=float(data.cours.iloc[-1]),
+            cours=float(data.cours.iloc[-1]), puces=puces,
             pied="Sources : comptes annuels publiés · ratios calculés sur valeurs de fin "
                  "d'exercice · document non contractuel.",
             secteur={"per": 18.1, "ev_ebitda": 10.3, "p_b": 2.6},
             fichier_png=f"rapport_{nom}.png", fichier_pdf=f"rapport_{nom}.pdf")
         print(f"✓ {png} / {pdf}")
     print(f"Police utilisée : {POLICE}")
+
+
+# ------------------------------------------------------------------
+# 9. Style « Couleurs de l'entreprise » (thème calculé à partir des couleurs de la marque)
+# ------------------------------------------------------------------
+try:
+    from couleurs_marque import theme_entreprise
+    THEMES["entreprise"] = theme_entreprise(["#1f4e79", "#2e86ab"])   # couleurs par défaut
+except ImportError:
+    theme_entreprise = None
 
 
 if __name__ == "__main__":
