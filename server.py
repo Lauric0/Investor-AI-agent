@@ -169,7 +169,7 @@ def modeles_ia() -> list:
     try:
         rep = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=5)
         rep.raise_for_status()
-        return [{"nom": m["name"], "taille": m.get("size", 0)}
+        return [{"nom": m["name"], "taille": m.get("size", 0), "cloud": "cloud" in m["name"]}
                 for m in rep.json().get("models", []) if m.get("name")]
     except (requests.RequestException, ValueError):
         return []
@@ -811,25 +811,71 @@ def _en_cache(cle: str, duree: int, calcul):
     return valeur
 
 
-def bibliotheque_ollama(tri: str) -> list:
-    """Modèles de la bibliothèque Ollama, les plus récents ou les plus populaires (cache 1 h)."""
+def bibliotheque_ollama(tri: str, recherche: str = "") -> list:
+    """Modèles de la bibliothèque Ollama (plusieurs pages), triés ou recherchés par nom (cache 1 h)."""
     def calcul():
-        params = {"o": "newest"} if tri == "recents" else {}
-        rep = requests.get(f"{OLLAMA_SITE}/search", params=params, headers=ENTETES_WEB, timeout=15)
-        rep.raise_for_status()
-        noms = re.findall(r'href="/library/([a-z0-9][a-z0-9._\-]*)"', rep.text)
-        return list(dict.fromkeys(noms))[:60]
-    return _en_cache(f"bibliotheque:{tri}", 3600, calcul)
+        noms = []
+        for page in range(1, 6):
+            params = {"page": page}
+            if tri == "recents":
+                params["o"] = "newest"
+            if recherche:
+                params["q"] = recherche
+            rep = requests.get(f"{OLLAMA_SITE}/search", params=params, headers=ENTETES_WEB, timeout=15)
+            if rep.status_code == 404:
+                break
+            rep.raise_for_status()
+            trouves = re.findall(r'href="/library/([a-z0-9][a-z0-9._\-]*)"', rep.text)
+            nouveaux = [n for n in dict.fromkeys(trouves) if n not in noms]
+            if not nouveaux:
+                break
+            noms += nouveaux
+        return noms
+    return _en_cache(f"bibliotheque:{tri}:{recherche}", 3600, calcul)
+
+
+def taille_version(nom: str, tag: str) -> int:
+    """Taille de téléchargement d'une version, lue sur le registre d'Ollama (0 si inconnue)."""
+    try:
+        rep = requests.get(f"https://registry.ollama.ai/v2/library/{nom}/manifests/{tag}",
+                           headers={**ENTETES_WEB,
+                                    "Accept": "application/vnd.docker.distribution.manifest.v2+json"},
+                           timeout=10)
+        if not rep.ok:
+            return 0
+        m = rep.json()
+        return sum(c.get("size", 0) for c in m.get("layers", [])) + m.get("config", {}).get("size", 0)
+    except (requests.RequestException, ValueError):
+        return 0
 
 
 def versions_ollama(nom: str) -> list:
-    """Versions (tailles) disponibles d'un modèle, hors versions « cloud »."""
+    """Toutes les versions d'un modèle, locales et « cloud », avec leur taille."""
+    from concurrent.futures import ThreadPoolExecutor
+
     def calcul():
         rep = requests.get(f"{OLLAMA_SITE}/library/{nom}/tags", headers=ENTETES_WEB, timeout=15)
         rep.raise_for_status()
-        tags = re.findall(rf'href="/library/{re.escape(nom)}:([\w.\-]+)"', rep.text)
-        return [f"{nom}:{t}" for t in dict.fromkeys(tags) if "cloud" not in t][:40]
+        tags = list(dict.fromkeys(re.findall(rf'href="/library/{re.escape(nom)}:([\w.\-]+)"', rep.text)))[:60]
+        locales = [t for t in tags if "cloud" not in t]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            tailles = dict(zip(locales, pool.map(lambda t: taille_version(nom, t), locales)))
+        return [{"nom": f"{nom}:{t}", "cloud": "cloud" in t, "taille": tailles.get(t, 0)} for t in tags]
     return _en_cache(f"versions:{nom}", 3600, calcul)
+
+
+def ressources_serveur() -> dict:
+    """Mémoire totale et espace disque libre du serveur, pour prévenir avant une installation."""
+    memoire = 0
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for ligne in f:
+                if ligne.startswith("MemTotal:"):
+                    memoire = int(ligne.split()[1]) * 1024
+                    break
+    except OSError:
+        pass
+    return {"memoire": memoire, "disque": shutil.disk_usage(TRAVAUX).free}
 
 
 def _statut_pull(statut: str) -> str:
@@ -869,18 +915,30 @@ def telecharger(nom: str):
         message = str(e)
         if "file does not exist" in message or "not found" in message.lower():
             message = "Ce modèle n'existe pas dans la bibliothèque Ollama. Vérifiez son nom et sa version."
+        elif "unauthorized" in message.lower() or "401" in message:
+            message = ("Modèle cloud : connectez d'abord Ollama à un compte ollama.com "
+                       "(docker compose exec ollama ollama signin).")
+        elif "no space left" in message.lower():
+            message = "Espace disque insuffisant pour ce modèle. Libérez de la place ou agrandissez le disque."
         etat.update(statut="Échec", erreur=message[:300], fini=True, fin=time.time())
         print(f"✗ Installation de {nom} impossible : {message}")
 
 
 @app.get("/modeles-ia/bibliotheque")
-async def bibliotheque(tri: str = "recents"):
+async def bibliotheque(tri: str = "recents", q: str = ""):
+    recherche = re.sub(r"[^\w.\- ]", "", q)[:60].strip()
     try:
         return {"modeles": await asyncio.to_thread(bibliotheque_ollama,
-                                                   "recents" if tri == "recents" else "populaires"),
+                                                   "recents" if tri == "recents" else "populaires",
+                                                   recherche),
                 "erreur": ""}
     except (requests.RequestException, ValueError):
         return {"modeles": [], "erreur": "La bibliothèque Ollama est injoignable depuis le serveur."}
+
+
+@app.get("/modeles-ia/ressources")
+def ressources():
+    return ressources_serveur()
 
 
 @app.get("/modeles-ia/versions/{nom}")

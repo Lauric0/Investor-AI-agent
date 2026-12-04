@@ -251,7 +251,10 @@ export default function Sidebar({
 
           {reglagesOuverts && (
             <div className="space-y-2.5 px-4 pb-3">
-              <Reglage libelle="Modèle d'IA">
+              <Reglage
+                libelle="Modèle d'IA"
+                aide={/cloud/i.test(modeleIa || "") ? "Modèle cloud : traitement sur les serveurs d'ollama.com" : ""}
+              >
                 <select
                   value={modeleIa}
                   onChange={(e) => onModeleIa(e.target.value)}

@@ -61,8 +61,8 @@ export function libelleStyle(nom) {
 }
 
 // --- Modèles d'IA : bibliothèque Ollama, installation, suppression ---
-export async function fetchBibliotheque(tri) {
-  return lireJson(await fetch(`/modeles-ia/bibliotheque?tri=${encodeURIComponent(tri)}`));
+export async function fetchBibliotheque(tri, recherche = "") {
+  return lireJson(await fetch(`/modeles-ia/bibliotheque?tri=${encodeURIComponent(tri)}&q=${encodeURIComponent(recherche)}`));
 }
 
 export async function fetchVersions(nom) {
@@ -81,4 +81,8 @@ export async function fetchTelechargements() {
 
 export async function supprimerModele(nom) {
   return lireJson(await fetch(`/modeles-ia/${encodeURIComponent(nom)}`, { method: "DELETE" }));
+}
+
+export async function fetchRessources() {
+  return lireJson(await fetch("/modeles-ia/ressources"));
 }

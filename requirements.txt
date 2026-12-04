@@ -9,6 +9,9 @@ openpyxl==3.1.5
 # Modèles graphiques (R_model.py)
 matplotlib==3.9.2
 
+# Logo et couleurs de l'entreprise (couleurs_marque.py)
+pillow==13.0.0
+
 # Serveur web pour l'interface Stark (server.py)
 fastapi==0.115.5
 uvicorn[standard]==0.32.1
