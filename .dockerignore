@@ -13,4 +13,4 @@ venv
 resume_agent.json
 grafana
 prometheus.yml
-docker-compose.yml
+docker-compose.yml.venv/
