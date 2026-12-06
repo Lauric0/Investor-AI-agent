@@ -279,6 +279,30 @@ docker compose exec app python R_model.py                           # rapports d
 
 Le PDF doit se trouver dans le dossier du projet. Les fichiers produits y sont écrits.
 
+## Note de crédit (point de vue d'une banque prêteuse)
+
+À chaque analyse, Pilou établit une note de crédit en deux parties, livrée en PDF
+(`note_credit_<société>.pdf`), dans la feuille « Note de crédit » du fichier Excel et, en
+résumé, dans sa réponse.
+
+**1. Ce qu'il faut savoir avant d'évaluer le risque**
+- **Profil de l'emprunteur** : société et identification, nature (banque ou société non financière), période, devise, cours de bourse, document source.
+- **Chiffres clés et leur évolution** : chiffre d'affaires, EBITDA, résultats, charges financières, dette, trésorerie, dette nette, capitaux propres, bilan, liquidité, flux de trésorerie, investissements, dividendes.
+- **Lecture pour le banquier** : taille, endettement, capacité bénéficiaire, flux de trésorerie, dividendes versés, tendance.
+- **Qualité de l'information** : extraction automatique, contrôles, postes non trouvés, document infra-annuel.
+- **À obtenir et vérifier avant toute décision** : échéancier de la dette et lignes disponibles, covenants, sûretés et rang, hors bilan et litiges, opinion des commissaires aux comptes, concentration et expositions, notation et historique de paiement, connaissance client réglementaire (et, pour une banque, ratios prudentiels et prêts non performants).
+
+**2. Risque de crédit**
+- **Sociétés non financières** : dette nette / EBITDA, couverture des intérêts, dette / capitaux propres, liquidité générale, flux de trésorerie disponible / dette, autonomie financière, marge nette, évolution du chiffre d'affaires et exercices en perte.
+- **Banques** : levier comptable, rentabilité des actifs, coefficient d'exploitation, coût du risque et tendances (analyse simplifiée, sans les ratios réglementaires).
+- **Résultat** : chaque indicateur est apprécié de « Solide » à « Critique », avec un niveau de risque, un score sur 100, un équivalent de notation indicatif (de « A ou mieux » à « B ou moins »), les principaux risques et les points forts.
+
+La note est gardée dans la mémoire de la discussion : on peut demander par exemple « Que faut-il
+savoir avant de lui prêter ? » ou « Pourquoi le risque est-il élevé ? ».
+
+Cette note est indicative et fondée uniquement sur les comptes publiés. Elle ne constitue ni une
+notation de crédit ni une recommandation de prêt.
+
 ## Commandes utiles
 
 ```bash

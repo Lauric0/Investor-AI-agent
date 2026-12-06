@@ -37,6 +37,9 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from risque_credit import (ajouter_feuille_excel, ce_qu_il_faut_savoir, evaluer_risque_credit,
+                           generer_note_credit)
+
 # ------------------------------------------------------------------
 # Configuration (variables d'environnement facultatives)
 # ------------------------------------------------------------------
@@ -362,6 +365,19 @@ def texte_reponse(r: dict) -> str:
     if r.get("avertissements"):
         l.append("")
         l += [f"⚠ {a}" for a in r["avertissements"]]
+    sv = r.get("savoir_banque") or {}
+    if sv.get("lecture"):
+        l.append("\nCe qu'il faut savoir pour une banque :")
+        l += [f"• {x}" for x in sv["lecture"][:6]]
+        if sv.get("a_verifier"):
+            courts = [x.split(",")[0].split(" et ")[0].lower() for x in sv["a_verifier"][:4]]
+            l.append("À obtenir avant toute décision : " + ", ".join(courts) + "…")
+    rc = r.get("risque_credit") or {}
+    if rc.get("evaluable"):
+        l.append(f"\nRisque de crédit pour un prêteur : {rc['niveau'].lower()} "
+                 f"(score {rc['score']}/100, équivalent indicatif {rc['equivalent']}).")
+        l += [f"• {x}" for x in (rc.get("risques") or rc.get("points_forts", [])[:2])[:4]]
+        l.append("Détail dans la note de crédit (PDF) et dans la feuille « Note de crédit » du fichier Excel.")
     if r.get("puces"):
         l.append("\nPoints clés (rédigés par l'IA, à vérifier) :")
         l += [f"• {p}" for p in r["puces"]]
@@ -377,7 +393,7 @@ def fin_journal(journal: str, n: int = 12) -> str:
 # ------------------------------------------------------------------
 CLES_RESUME = ("societe", "periode", "exercice", "unite", "devise", "cours", "source_cours",
                "banque", "chiffres", "series", "ratios", "ratios_annuels", "puces",
-               "avertissements", "postes_manquants", "controle")
+               "avertissements", "postes_manquants", "controle", "risque_credit", "savoir_banque")
 
 
 def _sans_vides(v):
@@ -388,7 +404,17 @@ def _sans_vides(v):
 
 
 def resume_court(r: dict) -> dict:
-    return _sans_vides({k: r.get(k) for k in CLES_RESUME})
+    court = _sans_vides({k: r.get(k) for k in CLES_RESUME})
+    rc = court.get("risque_credit")
+    if isinstance(rc, dict):                         # version compacte pour la mémoire de l'IA
+        court["risque_credit"] = {k: rc[k] for k in ("niveau", "score", "equivalent", "risques",
+                                                     "points_forts", "remarques", "message") if k in rc}
+        court["risque_credit"]["indicateurs"] = {
+            i["nom"]: f"{i['texte']} ({i['appreciation']})" for i in rc.get("indicateurs", [])}
+    sv = court.get("savoir_banque")
+    if isinstance(sv, dict):                         # version compacte pour la mémoire de l'IA
+        court["savoir_banque"] = {k: sv[k] for k in ("lecture", "qualite", "a_verifier") if k in sv}
+    return court
 
 
 def lire_memoire(session: str) -> dict:
@@ -443,7 +469,9 @@ SYSTEME = (
     "Pour toute question chiffrée, appuie-toi uniquement sur les données des analyses fournies "
     "ci-dessous. N'invente jamais de chiffre. Si une donnée manque, dis-le simplement. "
     "Les ratios sont des fractions (0,142 = 14,2 %) ; les montants sont dans l'unité indiquée. "
-    "Tu ne donnes pas de conseil d'investissement personnalisé."
+    "Tu ne donnes pas de conseil d'investissement personnalisé. Pour une question sur le risque de "
+    "prêter à la société, présente d'abord ce qu'il faut savoir (« savoir_banque »), puis appuie-toi sur l'évaluation « risque_credit » (niveau, score, indicateurs, "
+    "risques) et rappelle qu'elle est indicative et fondée sur les seuls comptes publiés."
 )
 
 CONSIGNE_DECISION = (
@@ -632,11 +660,24 @@ async def analyser(session, memoire, themes, question, travail, dossier, pdf, st
                      + fin_journal(journal))
         else:
             erreur = False
+            try:
+                resume["savoir_banque"] = ce_qu_il_faut_savoir(resume, pdf.name)
+                resume["risque_credit"] = evaluer_risque_credit(resume)
+                for f in fichiers:
+                    if f["type"] == "excel":
+                        ajouter_feuille_excel(dossier / f["name"], resume["risque_credit"],
+                                              resume["savoir_banque"])
+                note = generer_note_credit(dossier, resume)
+                if note:
+                    fichiers.append({"name": note, "type": "pdf", "url": f"/files/{travail}/{quote(note)}"})
+            except Exception as e:                       # noqa: BLE001
+                print(f"⚠️  Note de crédit non établie ({e})")
             memoire.setdefault("analyses", []).append({
                 "document": travail, "pdf": pdf.name, "date": time.time(), "styles": styles,
                 "parametres": env_sup, "resume": resume_court(resume)})
             texte = texte_reponse(resume)
             meta["couleurs_marque"] = resume.get("couleurs_marque")
+            meta["risque_credit"] = resume.get("risque_credit")
             if commentaire and not question.startswith("[Rapport joint"):
                 suivi.fixer("Réponse à votre demande", 99)
                 com = await asyncio.to_thread(commenter, question, memoire, themes,

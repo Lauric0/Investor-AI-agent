@@ -1720,7 +1720,7 @@ def main():
         chiffres={c: _nombre(data.at[an, c]) for c in ("ca", "resultat_net", "fcf", "dividendes")},
         ratios={c: _nombre(ratios.at[an, c]) for c in ratios.columns},
         ratios_annuels={c: {str(a): _nombre(v) for a, v in ratios[c].items()} for c in ratios.columns},
-        series={c: {str(a): _nombre(v) for a, v in data[c].items()} for c in ("ca", "resultat_net", "ebit", "capitaux_propres", "total_actif", "fcf", "dividendes")})
+        series={c: {str(a): _nombre(v) for a, v in data[c].items()} for c in data.columns})
 
     if fichiers:
         print(f"\nRapport : {', '.join(fichiers)} et {FICHIER_XLSX} "
